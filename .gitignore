@@ -1,0 +1,35 @@
+# secrets — never commit
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# python / tooling
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# runtime data (database, generated scripts, run evidence, uploads, exports)
+data/*
+!data/.gitkeep
+*.sqlite3
+*.sqlite3-*
+*.log
+
+# editor / OS noise
+.vscode/
+.idea/
+.claude/
+*:Zone.Identifier
+*.bak
+.DS_Store
+Thumbs.db

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Test Summary &amp; Closure Report {{ r.report_id }}</title>
+<style>
+ body{font-family:system-ui,Segoe UI,Arial,sans-serif;margin:2rem auto;max-width:980px;color:#1b1f24;line-height:1.45}
+ h1{font-size:1.6rem} h2{margin-top:2rem;border-bottom:2px solid #e3e7ec;padding-bottom:.25rem;font-size:1.15rem}
+ table{border-collapse:collapse;width:100%;margin:.5rem 0;font-size:.9rem} th,td{border:1px solid #d5dbe3;padding:.35rem .5rem;text-align:left;vertical-align:top}
+ th{background:#f3f5f8} .MET,.PASSED{color:#0a7d33;font-weight:600} .NOT_MET,.FAILED{color:#b3261e;font-weight:600} .UNKNOWN{color:#8a6d00;font-weight:600}
+ .pill{display:inline-block;padding:.1rem .5rem;border-radius:999px;background:#eef2f7;font-weight:600} small{color:#5b6672}
+</style></head><body>
+<h1>Test Summary &amp; Closure Report</h1>
+<p><small>{{ r.report_id }} v{{ r.version }} &middot; generated {{ r.generated_at }} &middot; approval status: <b>{{ r.final_approval_status }}</b></small></p>
+<table>
+ <tr><th>Requirements baseline</th><td>{{ r.baseline_id }} v{{ r.baseline_version }}</td><th>Test plan</th><td>{{ r.plan_id }} v{{ r.plan_version }}</td></tr>
+ <tr><th>Test design</th><td>{{ r.design_id }} v{{ r.design_version }}</td><th>Automation package</th><td>{{ r.automation_id }} v{{ r.automation_version }}</td></tr>
+ <tr><th>Execution outcome</th><td>{{ r.outcome_id }} v{{ r.outcome_version }}</td><th>Runs</th><td>{{ r.run_ids | join(', ') }}</td></tr>
+</table>
+{% if r.narrative %}<h2>QA Lead recommendation</h2>
+<p><span class="pill">{{ r.narrative.recommendation }}</span></p><p>{{ r.narrative.executive_summary }}</p><p><i>{{ r.narrative.recommendation_rationale }}</i></p>{% endif %}
+<h2>Objective and scope</h2><p>{{ r.objective }}</p>
+<p><b>In scope:</b></p><ul>{% for s in r.scope_in %}<li>{{ s }}</li>{% endfor %}</ul>
+<p><b>Out of scope:</b></p><ul>{% for s in r.scope_out %}<li>{{ s }}</li>{% endfor %}</ul>
+<h2>Counts</h2><p>{{ r.scenario_count }} scenarios, {{ r.test_case_count }} test cases (exploratory charters are planning artifacts and are not executed).</p>
+<h2>Coverage and execution metrics</h2>
+<table><tr><th>Metric</th><th>Value</th><th>Numerator / denominator</th><th>Definition</th></tr>
+{% for m in r.coverage_metrics + r.execution_metrics %}<tr><td>{{ m.name }}</td><td><b>{{ m.value }}</b></td><td>{{ m.numerator if m.numerator is not none else '-' }} / {{ m.denominator if m.denominator is not none else '-' }}</td><td><small>{{ m.formula }}</small></td></tr>{% endfor %}</table>
+<table><tr><th>Passed</th><th>Failed</th><th>Blocked</th><th>Skipped</th><th>Unstable</th><th>Not run</th></tr>
+<tr><td>{{ r.execution_totals.passed }}</td><td>{{ r.execution_totals.failed }}</td><td>{{ r.execution_totals.blocked }}</td><td>{{ r.execution_totals.skipped }}</td><td>{{ r.execution_totals.unstable }}</td><td>{{ r.execution_totals.not_run }}</td></tr></table>
+<h2>Exit criteria (deterministic)</h2>
+<table><tr><th>Criterion</th><th>Status</th><th>Evidence</th></tr>{% for c in r.exit_criteria_assessment %}<tr><td>{{ c.criterion }}</td><td class="{{ c.status }}">{{ c.status }}</td><td>{{ c.evidence }}</td></tr>{% endfor %}</table>
+{% if r.narrative and r.narrative.plan_exit_criteria_judgement %}<h3>Plan exit criteria (QA judgement)</h3>
+<table>{% for c in r.narrative.plan_exit_criteria_judgement %}<tr><td>{{ c.criterion }}</td><td class="{{ c.status }}">{{ c.status }}</td><td>{{ c.evidence }}</td></tr>{% endfor %}</table>{% endif %}
+<h2>Potential application defects</h2>
+{% if r.findings %}<table><tr><th>Test case</th><th>Summary</th><th>Evidence</th></tr>{% for f in r.findings %}<tr><td>{{ f.test_case_id }}</td><td>{{ f.summary }}</td><td><small>{{ f.evidence_paths | join(', ') }}</small></td></tr>{% endfor %}</table>{% else %}<p>None recorded.</p>{% endif %}
+<h2>Automation repair history</h2>
+{% if r.repair_history %}<table><tr><th>Repair</th><th>Test case</th><th>Attempt</th><th>Status</th><th>Summary</th><th>Outcome after</th></tr>{% for h in r.repair_history %}<tr><td>{{ h.repair_request_id }}</td><td>{{ h.test_case_id }}</td><td>{{ h.attempt_number }}</td><td>{{ h.status }}</td><td>{{ h.summary }}</td><td>{{ h.outcome_after }}</td></tr>{% endfor %}</table>{% else %}<p>No repairs were needed or attempted.</p>{% endif %}
+<h2>Flaky tests / environment issues / uncovered requirements</h2>
+<p><b>Flaky:</b> {{ r.flaky_tests | join(', ') or 'none' }}</p>
+<p><b>Environment/test-data issues:</b></p><ul>{% for e in r.environment_issues %}<li>{{ e }}</li>{% else %}<li>none</li>{% endfor %}</ul>
+<p><b>Requirements not covered:</b></p><ul>{% for e in r.requirements_not_covered %}<li>{{ e }}</li>{% else %}<li>none</li>{% endfor %}</ul>
+{% if r.narrative %}<h2>Unresolved risks and limitations</h2><ul>{% for x in r.narrative.unresolved_risks + r.narrative.known_limitations %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}
+<h2>Evidence</h2><ul>{% for p in r.evidence_paths %}<li><small>{{ p }}</small></li>{% else %}<li>none</li>{% endfor %}</ul>
+</body></html>

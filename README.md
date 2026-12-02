@@ -1,0 +1,175 @@
+# AI-powered STLC with CrewAI (portfolio PoC)
+
+A local, human-in-the-loop **Software Testing Life Cycle** pipeline:
+
+```
+requirements ─► readiness gate ─► TEST PLAN ─► TEST DESIGN ─► AUTOMATION ─► EXECUTION (+bounded self-healing) ─► CLOSURE REPORT
+                    │ (1 clarification)  │ human ✔     │ human ✔     │ human ✔ (authorise run)     │ human ✔            │ human ✔
+```
+
+* **CrewAI Flow** sequences the phases and routes by persisted state. **No LLM ever decides an approval, a limit, or a transition.**
+* **Four specialist agents** (QA Lead, Test Design, Senior Automation Engineer, Execution) do the AI work; deterministic code validates everything they produce.
+* **Streamlit** dashboard for the humans; **SQLite** is the source of truth (immutable, versioned, hash-bound artifacts).
+* Runs on your machine with a **free-tier cloud LLM** (no paid services, no local model; CrewAI telemetry/tracing is switched off through environment defaults).
+
+> **Status honesty.** This PoC was built in a sandbox *without internet access*, so `crewai`, `streamlit`, `pytest` and `pydantic` could not be installed there. See [What was and was not verified](#what-was-and-was-not-verified) before trusting any claim. Your first action should be `pytest` on your machine.
+
+---
+
+## 1. Setup (Python 3.11–3.13)
+
+```bash
+python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
+pip install -e ".[dev]"
+playwright install chromium                            # browser used by generated Playwright tests
+cp .env.example .env                                   # then edit .env (never commit it)
+stlc doctor                                            # checks dependencies, LLM config, settings (never prints secrets)
+pytest                                                 # offline test-suite; needs no API key and no internet
+streamlit run app.py
+```
+
+If CrewAI reports a missing provider SDK when you first call the model, install the extra named in the CrewAI LLM docs
+(CrewAI uses native SDK integrations for some providers and LiteLLM for the rest — see <https://docs.crewai.com/en/concepts/llms>).
+I could not verify the exact extra names for your chosen provider from the sandbox.
+
+### LLM configuration (`.env`)
+
+All agents share one LLM, created in `src/stlc/config/llm.py` as `crewai.LLM(model="<provider>/<model>", api_key=..., temperature=...)`.
+
+| Setting | Meaning |
+|---|---|
+| `LLM_PROVIDER`, `LLM_MODEL` | e.g. `gemini` + a current Flash model name from Google AI Studio. Google's own CrewAI example uses `LLM(model="gemini/<model>", api_key=…)`. Other providers (Groq, OpenRouter, Mistral …) work through CrewAI's LiteLLM fallback. |
+| `LLM_API_KEY` | A free-tier key from your provider. Free tiers have rate/quotas — check your provider's current terms. |
+| `LLM_MAX_RPM` | Requests/minute cap applied to every agent and crew (default 10). Lower it if you hit quota errors. |
+
+With no key configured the dashboard, settings, requirement editing and stored artifacts still work; AI steps show a clear message and the workflow stays **recoverable** (`FAILED` → *Resume*).
+
+---
+
+## 2. Using it (≈ 10 minutes with a small requirement set)
+
+1. **Settings** → enter the web and/or API base URL of an app *you own and are authorised to test*, an environment label (DEV/TEST/STAGING/QA/LOCAL — production is refused), and tick both confirmations.
+   Credentials: list only the **names** of environment variables (e.g. `STLC_TEST_USERNAME`); put their values in your shell/`.env`.
+2. **Requirements** → upload `templates/requirements_template.md` (or CSV/XLSX/DOCX/text-PDF/JSON/YAML/OpenAPI), edit, then tick *"reviewed and approved by a stakeholder"* and **Confirm baseline** (immutable; edits later create a new version).
+3. The QA Lead assesses readiness (five categories only). At most **one** consolidated clarification round and **one** reassessment, then it stops.
+4. **Test Plan → Test Design → Automation**: review each artifact, read the validation findings, **Approve** or **Reject** (rejection needs comments; one AI refinement, then manual correction).
+5. **Automation & Execution**: read the generated scripts. Approving *authorises that exact code (by hash) to run on your machine against your target*. Nothing runs before this click.
+6. Execution runs, failures are classified, eligible script problems get ≤ 2 bounded repair cycles; you approve the outcome.
+7. **Reports & Traceability**: approve the closure report → HTML, PDF, JSON, CSV, XLSX and JUnit files are written to `data/artifacts/reports/…`.
+
+CLI helpers: `stlc init | doctor | status | import-requirements FILE [--confirm --stakeholder-reviewed] | advance | approve GATE | validate | backup | export-report`.
+
+---
+
+## 3. Architecture
+
+```mermaid
+flowchart LR
+  UI[Streamlit UI] --> ORCH[Orchestrator]
+  CLI --> ORCH
+  ORCH --> FLOW[CrewAI Flow<br/>read status → router → listener]
+  FLOW --> STEPS[PhaseSteps]
+  STEPS --> GW[AgentGateway]
+  GW -->|CrewAIGateway| CREW[Agents + Tasks<br/>output_pydantic + guardrail]
+  STEPS --> VAL[Deterministic validators]
+  STEPS --> AUTO[Automation service<br/>static checks · diff guard]
+  STEPS --> RUN[Restricted runner<br/>pytest subprocess]
+  STEPS --> DB[(SQLite<br/>artifacts · approvals · links · audit)]
+```
+
+**One Flow kickoff = one deterministic transition.** `STLCFlow` reads the *persisted* status, `@router` returns the status name, and the matching `@listen`
+method runs exactly one `PhaseSteps` step. `Orchestrator.advance()` repeats until a human gate, a blocked/terminal state or a technical failure (hard cap 60 steps).
+Waiting states are durable DB statuses, so Streamlit never blocks and you can close the browser at any gate.
+(`Orchestrator(mode="direct")` calls the same steps without CrewAI — used only so the state-machine tests run without the framework.)
+
+### Workflow states
+`REQUIREMENTS_INTAKE → REQUIREMENTS_READINESS → [WAITING_FOR_CLARIFICATION → REQUIREMENTS_REASSESSMENT | BLOCKED_REQUIREMENTS] → TEST_PLAN_GENERATION → TEST_PLAN_VALIDATION → WAITING_FOR_PHASE_1_APPROVAL → TEST_DESIGN → … → AUTOMATION_GENERATION → AUTOMATION_STATIC_VALIDATION → WAITING_FOR_AUTOMATION_EXECUTION_APPROVAL → EXECUTION_AND_BOUNDED_SELF_HEALING → EXECUTION_RESULT_VALIDATION → WAITING_FOR_PHASE_3_APPROVAL → CLOSURE_REPORT_GENERATION → CLOSURE_REPORT_VALIDATION → WAITING_FOR_PHASE_4_APPROVAL → COMPLETED`, plus `*_REFINEMENT`, `BLOCKED_*` and `FAILED` (recoverable). All rules live in `src/stlc/flows/engine.py` (pure functions, unit-tested).
+
+### Hard limits (enforced in code, not prompts)
+| Limit | Value |
+|---|---|
+| Readiness | 1 initial review + ≤ 1 clarification + exactly 1 reassessment |
+| Human rejection | ≤ 1 AI refinement per gate, then `BLOCKED_*` (explicit *Retry this phase* by a human) |
+| Validation blocker | 1 automatic correction, then blocked; a blocker never opens an approval gate |
+| Self-healing | ≤ 2 repair cycles per issue (`STLC_MAX_REPAIR_CYCLES`, can only be lowered) |
+| Flaky verification | ≤ 2 controlled reruns (`STLC_FLAKY_VERIFICATION_RERUNS`, can only be lowered) |
+| Guardrail retry | 1 (`guardrail_max_retries=1`) |
+
+### Agents (`src/stlc/agents/agents.yaml`; no delegation, no agent memory)
+| Agent | Does | Tools |
+|---|---|---|
+| **QA Lead** | readiness review, test plan, reviewer-feedback triage, optional phase QA review, closure narrative | read-only artifact lookup |
+| **Test Design** | scenarios, test cases, coverage matrix inputs, regression candidates | none |
+| **Senior Automation Engineer** | Playwright/HTTPX pytest files, repairs | read-only workspace reader, static-check tool |
+| **Execution** | proposes a class for results the deterministic classifier left UNKNOWN (evidence must literally occur in the logs) | read-only evidence reader |
+
+Tasks (`src/stlc/agents/tasks.py`): `assess_requirements_readiness`, `create_test_plan`, `triage_human_feedback`, `review_phase_quality`,
+`design_test_scenarios_and_cases`, `create_automation_package`, `diagnose_and_repair_automation_issue`, `inspect_and_classify_results`,
+`create_test_closure_report` — each with a Pydantic `output_pydantic` model and a deterministic function guardrail built from the same validators the app uses.
+`execute_approved_automation` is **tool-only (no LLM)**: see deviations.
+
+### Data model (SQLite, `src/stlc/database/store.py`)
+Immutable `artifacts` (display ID + version + canonical-JSON SHA-256; UPDATE/DELETE blocked by triggers), `approvals` (bound to artifact version **and** hash; unique per gate+version ⇒ double-clicks are idempotent),
+`links` (REQ→AC→TC→script→run, repairs), append-only `audit`, `clarifications`, `test_results`, `repairs`, `jobs`, `counters` (collision-safe IDs: `REQ-001`, `AC-001`, `TC-001`, `AUT-001`, `RUN-001`, `REP-001`…).
+
+---
+
+## 4. Safety model and known limitations (read this)
+
+* **AI-generated code is untrusted.** Before you can approve it: AST static checks (allow-listed imports, no `subprocess`/`os.system`/`eval`/`open`, no skips/xfails, no hard-coded credentials, URL hosts must be the configured targets, every test mapped by `@pytest.mark.testcase`).
+* The runner uses a **fixed argv list (no shell)**, only node IDs from the approved manifest, a private copy of the package, a minimal environment (only the credential variable *names* you configured), a timeout with process-group kill, and redacts known secrets from logs/JUnit.
+* **It is not a sandbox.** Approved code runs as your OS user. Playwright can reach any host unless you export `STLC_BLOCK_EXTERNAL=1` (aborts browser requests outside the configured hosts; may break apps that load third-party CDNs). Use disposable test accounts and non-production data. Do not point this at systems you do not own.
+* A repair is accepted only if it keeps (or adds to) the assertions, keeps matcher/expected values, keeps the Test Case ID mapping, adds no skip/xfail, adds no file or test. This is an AST heuristic, not a proof.
+* **A reliable assertion failure is reported as FAILED (potential defect), never self-healed.** Ambiguous symptoms (e.g. an `expect` that waits for a missing locator) are reported, not guessed; only action-timeouts, strict-mode violations, NameError/Import/Syntax-type errors etc. are repair-eligible.
+* No OCR (scanned PDFs are refused with guidance). No performance/security/mobile testing. Single local user, one background job at a time. Spreadsheet exports neutralise formula-injection.
+* Free-tier LLMs can produce weaker structured output; guardrails give one retry, then the step fails with a readable, resumable message.
+
+---
+
+## 5. Deliberate deviations from the specification
+
+| Spec said | I did | Why |
+|---|---|---|
+| QA Lead table: "Delegation yes, Memory yes" vs. principles: no uncontrolled delegation/memory | **No delegation, no agent memory** for all agents | Direct conflict; the safer reading wins. Routing change-requests is done by the Flow. |
+| Execution Agent "executes via restricted runner tool" | The Flow calls the runner **directly**; the agent is used only for UNKNOWN classifications, and its claims are evidence-checked | An LLM must not decide when/what to execute; keeps runs deterministic and quota-cheap. |
+| SQLAlchemy | stdlib `sqlite3` + explicit schema | Spec allowed a justified lightweight equivalent; fewer dependencies, easier to audit. |
+| Typer *or* argparse | `argparse` | Simplest reliable option. |
+| LLM writes `conftest.py` | App generates `conftest.py`/`pytest.ini`; LLM writes only `tests/test_*.py` | Removes a large untrusted surface and makes fixtures consistent. |
+| LLM returns IDs/versions | App assigns all IDs, versions and baseline links | Collision-safe, stable across revisions. |
+| `@persist` flow state | Application DB is the only source of truth | Avoids two competing state stores. |
+| Repaired scripts need their own approval? (spec silent) | Repairs are allowed inside the approved self-healing scope, each as a **new immutable version** with a diff; the approved version is preserved and shown | Matches "bounded self-healing"; you approve the resulting outcome. |
+| 8-format ingestion incl. images/OCR | Text-based formats only | Ambitious; OCR explicitly out of scope. |
+
+Not implemented (out of PoC scope): user accounts/RBAC, parallel jobs, auto-opening PRs/defects in a tracker, a "demo mode" with canned AI output (I did not want fake agent activity in the product).
+
+---
+
+## 6. What was and was not verified
+
+**Verified (in the sandbox, with throwaway stand-ins for `pydantic` and `pytest` that are *not* part of this project):**
+the whole workflow end-to-end with a scripted fake gateway and a fake pytest process — baseline → readiness (clarification/reassessment bounds) → plan/design/automation approvals (stale hash, double click, rejection limits, retry) →
+execution with classification, flaky detection, bounded self-healing, weakened-repair rejection, environment/data errors, timeout kill, redaction, authorisation revocation → closure report with deterministic metrics →
+HTML/PDF/JSON/CSV/XLSX/JUnit exports; plus parsers (md/csv/xlsx/docx/pdf/yaml/OpenAPI), static checks, diff guard, classifier, integrity check, CLI, and every Streamlit page function executed against a fake `streamlit` at each workflow state. Result: **43 passed, 0 failed, 2 skipped.**
+
+**Not verified — you must run these:**
+1. `pytest` with the *real* pytest + Pydantic v2 (stand-ins can differ on validation edge cases).
+2. **Everything that touches CrewAI** (`CrewAIGateway`, `STLCFlow`, agent/task/tool construction). I checked the API surface against the CrewAI 1.15 docs (`Flow/@start/@listen/@router`, `Agent`, `Task(output_pydantic, guardrail, guardrail_max_retries)`, `Crew.kickoff(inputs=…)`, `LLM(model="provider/model")`) but could not import or run it. The two skipped tests (`tests/test_flow_crewai.py`, Streamlit `AppTest`) run automatically once those packages are installed.
+3. Real Playwright runs against a real target, and real LLM output quality (prompts are first drafts; expect to tune them).
+
+If something fails on first run, the most likely places are: CrewAI version differences in `agents/gateway.py` / `flows/stlc_flow.py`, and provider-specific structured-output quirks.
+
+## 7. Project layout
+
+```
+app.py                       Streamlit entry point
+src/stlc/config/             .env settings, LLM factory
+src/stlc/domain/             enums + all Pydantic contracts
+src/stlc/database/store.py   SQLite store
+src/stlc/agents/             agents.yaml, tasks (+guardrails), tools, CrewAI gateway, gateway protocol
+src/stlc/flows/              engine.py (pure rules), steps.py, stlc_flow.py (CrewAI Flow), orchestrator.py
+src/stlc/services/           ingestion, validators, traceability, automation (static checks/workspace/package),
+                             execution (runner/classifier/loop), reporting (closure/exporters/matrix)
+src/stlc/ui/app.py           Streamlit pages          src/stlc/cli/main.py   CLI
+tests/                       offline suite (fake gateway + fake pytest process)
+templates/ samples/          requirements template and sample
+```

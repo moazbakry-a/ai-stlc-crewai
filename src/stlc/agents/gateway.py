@@ -1,0 +1,174 @@
+"""CrewAI implementation of AgentGateway: one small sequential Crew per task (CrewAI Flow, not a manager agent, coordinates phases)."""
+from __future__ import annotations
+
+import json
+import re
+from typing import Callable
+
+from pydantic import BaseModel
+
+from ..config.llm import build_llm, llm_config_problems, llm_status_message
+from ..config.settings import Settings
+from ..database.store import Store
+from ..domain import models as m
+from ..domain.enums import AgentName, CriterionStatus, RepairStatus, ExecutionHealth, Recommendation
+from ..services.automation.package import allowed_hosts
+from ..services.automation.static_checks import extract_function_map, normalize_testcase_markers, run_static_checks
+from ..services.redaction import redact
+from ..services.validation import validators as V
+from .definitions import build_agent, configure_crewai_environment
+from .protocol import AgentError
+from .tasks import TASKS, make_guardrail
+from .tools import build_tools
+
+MAX_PAYLOAD_CHARS = 90_000
+SECRET_PLACEHOLDER_FORMAT = "${ENV_VAR_NAME}"
+
+
+def friendly_error(exc: Exception, secrets: list[str]) -> str:
+    text = redact(f"{type(exc).__name__}: {exc}", secrets)
+    low = text.lower()
+    if re.search(r"429|rate.?limit|quota|resource_exhausted|too many requests", low):
+        return "The LLM provider rejected the request (rate limit or free-tier quota). Wait a few minutes, lower LLM_MAX_RPM, or choose another model, then use Resume."
+    if re.search(r"401|403|invalid api key|api key not valid|unauthori[sz]ed|permission", low):
+        return "The LLM provider rejected the API key. Check LLM_API_KEY / LLM_PROVIDER / LLM_MODEL in .env."
+    if "timeout" in low or "timed out" in low:
+        return "The LLM request timed out. Try again or raise LLM_TIMEOUT_SECONDS."
+    if "guardrail" in low:
+        return "The AI output still failed the deterministic validation after the allowed retry: " + text[:300]
+    return "AI call failed: " + text[:300]
+
+
+class CrewAIGateway:
+    def __init__(self, settings: Settings, store: Store, workspace_getter: Callable | None = None):
+        self.settings, self.store, self._llm, self._tools = settings, store, None, None
+        self._workspace_getter = workspace_getter
+        self._hosts: set[str] = set()
+
+    # ---------------------------------------------------------------- plumbing
+    def ready(self) -> bool:
+        return not llm_config_problems(self.settings)
+
+    def _agent(self, name: AgentName):
+        configure_crewai_environment()
+        if self._llm is None:
+            if not self.ready():
+                raise AgentError(llm_status_message(self.settings))
+            self._llm = build_llm(self.settings)
+        if self._tools is None:
+            self._tools = build_tools(self.store, self.settings, self._workspace_getter, lambda: self._hosts)
+        key = {AgentName.QA_LEAD: "qa_lead", AgentName.TEST_DESIGN: "test_design", AgentName.AUTOMATION_ENGINEER: "automation_engineer",
+               AgentName.EXECUTION: "execution"}[name]
+        return build_agent(name, self._llm, self.settings, self._tools.get(key, []))
+
+    def _run(self, task_name: str, payload: dict, check: Callable[[BaseModel], list[str]]) -> BaseModel:
+        from crewai import Crew, Process, Task        # lazy import
+        spec = TASKS[task_name]
+        text = redact(json.dumps(payload, ensure_ascii=False, default=str), self.settings.secret_values())
+        if len(text) > MAX_PAYLOAD_CHARS:
+            raise AgentError(f"The input for '{task_name}' is too large for the configured model context ({len(text)} characters).")
+        agent = self._agent(spec.agent)
+        task = Task(description=spec.description, expected_output=spec.expected_output, agent=agent, output_pydantic=spec.output,
+                    guardrail=make_guardrail(check), guardrail_max_retries=1)      # business rework limits are owned by the Flow
+        crew = Crew(agents=[agent], tasks=[task], process=Process.sequential, verbose=False, max_rpm=self.settings.llm_max_rpm)
+        try:
+            result = crew.kickoff(inputs={"payload": text})
+        except Exception as e:  # noqa: BLE001  (provider/quota/guardrail errors all become one friendly AgentError)
+            raise AgentError(friendly_error(e, self.settings.secret_values())) from e
+        model = getattr(result, "pydantic", None)
+        if model is None and getattr(result, "tasks_output", None):
+            model = result.tasks_output[-1].pydantic
+        if model is None:
+            raise AgentError(f"'{task_name}' returned output that does not match the required schema.")
+        return model
+
+    @staticmethod
+    def _dump(obj) -> dict | None:
+        return obj.model_dump(mode="json") if obj is not None else None
+
+    def _project(self, cfg: m.ProjectConfig) -> dict:
+        self._hosts = allowed_hosts(cfg)
+        return cfg.model_dump(mode="json", exclude_none=True)       # ProjectConfig holds env-var NAMES, never values
+
+    # ---------------------------------------------------------------- QA Lead
+    def assess_readiness(self, baseline, cfg, review_number, clarification_response=""):
+        def check(r: m.RequirementsReadinessReport) -> list[str]:
+            r = r.model_copy(update={"baseline_id": baseline.artifact_id, "baseline_version": baseline.version})
+            return [f.message for f in V.validate_readiness(r, baseline).blockers]
+        out = self._run("assess_requirements_readiness", {"baseline": self._dump(baseline), "project": self._project(cfg),
+                        "review_number": review_number, "clarification_response": clarification_response}, check)
+        return out.model_copy(update={"baseline_id": baseline.artifact_id, "baseline_version": baseline.version, "review_number": review_number})
+
+    def create_test_plan(self, baseline, readiness, cfg, feedback="", previous=None):
+        def check(p: m.TestPlan) -> list[str]:
+            p = p.model_copy(update={"baseline_id": baseline.artifact_id, "baseline_version": baseline.version})
+            return [f.message for f in V.validate_plan(p, baseline, readiness).blockers]
+        out = self._run("create_test_plan", {"baseline": self._dump(baseline), "readiness": self._dump(readiness), "project": self._project(cfg),
+                        "reviewer_feedback": feedback, "previous_plan": self._dump(previous)}, check)
+        return out.model_copy(update={"baseline_id": baseline.artifact_id, "baseline_version": baseline.version})
+
+    def triage_feedback(self, gate, artifact_summary, comments):
+        return self._run("triage_human_feedback", {"gate": gate, "artifact_summary": artifact_summary, "reviewer_comments": comments},
+                         lambda r: [] if r.required_changes or r.out_of_scope_requests else ["List at least one required change or out-of-scope request."])
+
+    def review_phase_quality(self, phase, artifact_json, validation):
+        return self._run("review_phase_quality", {"phase": phase, "artifact": json.loads(artifact_json) if artifact_json.startswith(("{", "[")) else artifact_json,
+                                                  "validation": validation.model_dump(mode="json")}, lambda r: [])
+
+    def create_closure_narrative(self, facts_json, criteria, feedback=""):
+        def check(n: m.QANarrative) -> list[str]:
+            if n.recommendation == Recommendation.GO and any(c.status == CriterionStatus.NOT_MET for c in criteria):
+                return ["Recommendation GO contradicts deterministic exit criteria that are NOT_MET."]
+            return []
+        return self._run("create_test_closure_report", {"facts": json.loads(facts_json), "reviewer_feedback": feedback}, check)
+
+    # ---------------------------------------------------------------- Test Design
+    def design_tests(self, baseline, plan, cfg, feedback="", previous=None):
+        def check(d: m.TestDesignPackage) -> list[str]:
+            return [f.message for f in V.validate_design(d, baseline, self.settings.secret_values()).blockers]
+        return self._run("design_test_scenarios_and_cases", {"baseline": self._dump(baseline), "plan": self._dump(plan), "project": self._project(cfg),
+                         "reviewer_feedback": feedback, "previous_design": self._dump(previous), "secret_placeholder_format": SECRET_PLACEHOLDER_FORMAT}, check)
+
+    # ---------------------------------------------------------------- Senior Automation Engineer
+    def create_automation(self, design, candidate_ids, cfg, feedback="", grounding=""):
+        cases = [t.model_dump(mode="json") for t in design.test_cases if t.id in set(candidate_ids)]
+        project = self._project(cfg)
+        titles = {t.id: t.title for t in design.test_cases if t.id in set(candidate_ids)}
+
+        def check(d: m.AutomationDraft) -> list[str]:
+            if not d.files:
+                return ["Return at least one test file."]
+            fixed = {f.path: normalize_testcase_markers(f.content, titles)[0] for f in d.files}
+            res = run_static_checks(fixed, self._hosts, check_installed=False)
+            problems = [f.message for f in res.blockers] + [f.message for f in res.warnings if f.code == "CODE_HARDCODED_ID"]   # hard-coded IDs get the one retry too
+            for path, code in fixed.items():
+                try:
+                    for fm in extract_function_map(code)[0]:
+                        bad = [i for i in fm.test_case_ids if i not in titles]
+                        if bad:
+                            problems.append(f"{path}::{fm.test_function}: @pytest.mark.testcase must contain the test case ID exactly, one of {sorted(titles)} - got {bad}.")
+                except SyntaxError:
+                    pass
+            return problems
+        return self._run("create_automation_package", {"approved_automation_candidates": cases, "valid_test_case_ids": sorted(titles), "project": project,
+                         "fixtures": ["page (pytest-playwright)", "api_client (httpx.Client with base_url)", "env(name) -> secret value", "web_base_url", "api_base_url", "cleanup.add(path) -> deletes created resources afterwards"],
+                         "grounding": grounding[:30000],
+                         "reviewer_feedback": feedback}, check)
+
+    def repair(self, request):
+        return self._run("diagnose_and_repair_automation_issue", request.model_dump(mode="json"),
+                         lambda r: ["REPAIRED requires the complete new content of at least one changed file."] if r.status == RepairStatus.REPAIRED and not r.changed_files else [])
+
+    # ---------------------------------------------------------------- Execution Agent
+    def classify_unknowns(self, items):
+        wanted = {i["test_case_id"] for i in items}
+
+        def check(c: m.ClassificationProposals) -> list[str]:
+            probs = []
+            for p in c.proposals:
+                if p.test_case_id not in wanted:
+                    probs.append(f"{p.test_case_id} was not requested.")
+                if p.proposed_health != ExecutionHealth.UNKNOWN_EXECUTION_ERROR and not p.evidence:
+                    probs.append(f"{p.test_case_id}: quote verbatim evidence from the logs.")
+            return probs
+        return self._run("inspect_and_classify_results", {"results": items}, check)
