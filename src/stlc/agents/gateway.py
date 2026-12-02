@@ -64,7 +64,8 @@ class CrewAIGateway:
                AgentName.EXECUTION: "execution"}[name]
         return build_agent(name, self._llm, self.settings, self._tools.get(key, []) + list(extra_tools or []))
 
-    def _run(self, task_name: str, payload: dict, check: Callable[[BaseModel], list[str]], extra_tools: list | None = None) -> BaseModel:
+    def _run(self, task_name: str, payload: dict, check: Callable[[BaseModel], list[str]], extra_tools: list | None = None,
+             calls: dict | None = None) -> BaseModel:
         from crewai import Crew, Process, Task        # lazy import
         spec = TASKS[task_name]
         text = redact(json.dumps(payload, ensure_ascii=False, default=str), self.settings.secret_values())
@@ -72,7 +73,7 @@ class CrewAIGateway:
             raise AgentError(f"The input for '{task_name}' is too large for the configured model context ({len(text)} characters).")
         agent = self._agent(spec.agent, extra_tools)
         task = Task(description=spec.description, expected_output=spec.expected_output, agent=agent, output_pydantic=spec.output,
-                    guardrail=make_guardrail(check), guardrail_max_retries=1)      # business rework limits are owned by the Flow
+                    guardrail=make_guardrail(check, calls), guardrail_max_retries=1)      # business rework limits are owned by the Flow
         crew = Crew(agents=[agent], tasks=[task], process=Process.sequential, verbose=False, max_rpm=self.settings.llm_max_rpm)
         try:
             result = crew.kickoff(inputs={"payload": text})
@@ -138,20 +139,20 @@ class CrewAIGateway:
         project = self._project(cfg)
         titles = {t.id: t.title for t in design.test_cases if t.id in set(candidate_ids)}
         tools = build_browser_tools(browser) if browser is not None else []
-        attempts = {"n": 0}
+        calls = {"n": 0}                    # guardrail invocations, counted by make_guardrail (schema failures included)
 
         def check(d: m.AutomationDraft) -> list[str]:
-            attempts["n"] += 1
             if not d.files:
                 return ["Return at least one test file."]
-            if browser is not None and browser.pages_inspected() == 0 and attempts["n"] == 1:
-                # deterministic "inspect first": the one guardrail retry is spent on inspecting; a second miss is accepted and
-                # flagged in the generation notes by the step (so a weak model cannot stall the pipeline)
-                return ["You wrote UI tests without inspecting the application. Use browser_navigate / browser_find_elements on the pages "
-                        "these test cases use, verify every locator, then return the corrected files."]
+            problems = []
+            if browser is not None and browser.pages_inspected() == 0 and calls["n"] <= 1:
+                # "inspect first" may only ever cost the FIRST attempt, together with any other problem; on the last attempt it is
+                # never a reason to fail - the step flags the uninspected draft in its generation notes instead
+                problems.append("You wrote UI tests without inspecting the application. Use browser_navigate / browser_find_elements on "
+                                "the pages these test cases use, verify every locator, then return the corrected files.")
             fixed = {f.path: normalize_testcase_markers(f.content, titles)[0] for f in d.files}
             res = run_static_checks(fixed, self._hosts, check_installed=False)
-            problems = [f.message for f in res.blockers] + [f.message for f in res.warnings if f.code == "CODE_HARDCODED_ID"]   # hard-coded IDs get the one retry too
+            problems += [f.message for f in res.blockers] + [f.message for f in res.warnings if f.code == "CODE_HARDCODED_ID"]   # hard-coded IDs get the one retry too
             for path, code in fixed.items():
                 try:
                     for fm in extract_function_map(code)[0]:
@@ -165,7 +166,7 @@ class CrewAIGateway:
                          "fixtures": ["page (pytest-playwright)", "api_client (httpx.Client with base_url)", "env(name) -> secret value", "web_base_url", "api_base_url", "cleanup.add(path) -> deletes created resources afterwards"],
                          "grounding": grounding[:30000],
                          "browser_inspection": BROWSER_BRIEF if browser is not None else "not available (UI discovery is off or there are no UI test cases)",
-                         "reviewer_feedback": feedback}, check, tools)
+                         "reviewer_feedback": feedback}, check, tools, calls)
 
     def repair(self, request):
         return self._run("diagnose_and_repair_automation_issue", request.model_dump(mode="json"),

@@ -20,6 +20,7 @@ from ...domain import models as m
 from ...domain.enums import TestType
 from ..redaction import redact
 from .discovery import WORKER, discovery_allowed, worker_env
+from .discovery_worker import LOGIN_FAILED
 
 MAX_CALLS = 40
 COMMAND_TIMEOUT = 45
@@ -69,6 +70,9 @@ class BrowserSession:
             self.close()
             raise BrowserUnavailable(redact(str(first.get("error") or "the browser did not start"), self._secrets))
         self.ready_info = self._clean(first)
+        if self.ready_info.get("login") == "failed":
+            self.close()
+            raise BrowserUnavailable(LOGIN_FAILED)
         return self
 
     def _pump(self) -> None:

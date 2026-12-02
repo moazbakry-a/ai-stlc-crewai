@@ -1,6 +1,7 @@
 """Interactive, read-only browser inspection for the Automation Engineer (real Chromium against a local fake web app)."""
 import json
 import os
+import types
 
 import pytest
 
@@ -137,17 +138,22 @@ def test_read_workspace_file_tool_is_gone(settings, tmp_path):
     assert "read_workspace_file" not in names and "static_check_code" in names
 
 
+GOOD_UI_TEST = ('import pytest\nfrom playwright.sync_api import expect\n\n@pytest.mark.testcase("TC-001")\ndef test_home(page, web_base_url):\n'
+                '    page.goto(web_base_url)\n    expect(page.get_by_role("heading", name="Dashboard")).to_be_visible()\n')
+
+
 def test_gateway_attaches_browser_tools_and_demands_inspection_once(settings, tmp_path, monkeypatch):
     pytest.importorskip("crewai")
     from stlc.agents.gateway import CrewAIGateway
+    from stlc.agents.tasks import make_guardrail
     from stlc.database.store import Store
     s = Store(tmp_path / "g.sqlite3")
     s.init()
     gw = CrewAIGateway(settings, s)
     seen = {}
 
-    def fake_run(task, payload, check, extra_tools=None):
-        seen.update(task=task, payload=payload, check=check, tools=extra_tools)
+    def fake_run(task, payload, check, extra_tools=None, calls=None):
+        seen.update(task=task, payload=payload, guardrail=make_guardrail(check, calls), tools=extra_tools)
         return m.AutomationDraft()
     monkeypatch.setattr(gw, "_run", fake_run)
 
@@ -158,9 +164,14 @@ def test_gateway_attaches_browser_tools_and_demands_inspection_once(settings, tm
     design = m.TestDesignPackage(test_cases=[m.TestCase(id="TC-001", title="t", objective="o", test_type="WEB_UI")])
     gw.create_automation(design, ["TC-001"], _cfg("http://h"), browser=Idle())
     assert "AVAILABLE" in seen["payload"]["browser_inspection"] and len(seen["tools"]) == 6
-    draft = m.AutomationDraft(files=[m.DraftFile(path="tests/test_a.py", content="import pytest\n")])
-    assert any("inspecting" in p for p in seen["check"](draft))          # first attempt without inspection: one retry to inspect
-    assert not any("inspecting" in p for p in seen["check"](draft))      # second attempt: accepted (flagged by the step)
+    out = types.SimpleNamespace(pydantic=m.AutomationDraft(files=[m.DraftFile(path="tests/test_a.py", content=GOOD_UI_TEST)]))
+    ok, msg = seen["guardrail"](out)
+    assert not ok and "inspecting" in msg                                # first attempt without inspection: the one retry is to inspect
+    assert seen["guardrail"](out) == (True, out)                         # last attempt: accepted (the step flags it in the notes)
+
+    gw.create_automation(design, ["TC-001"], _cfg("http://h"), browser=Idle())       # regression: a schema failure used the first attempt
+    assert seen["guardrail"](types.SimpleNamespace(pydantic=None))[0] is False
+    assert seen["guardrail"](out) == (True, out)                         # ... so the last attempt must never fail on "inspect first"
     gw.create_automation(design, ["TC-001"], _cfg("http://h"))
     assert seen["tools"] == [] and "not available" in seen["payload"]["browser_inspection"]
 
@@ -185,3 +196,41 @@ def test_automation_step_without_discovery_passes_no_browser(make):
     ctx, orch, gw = make()
     run_to_execution_gate(ctx, orch)
     assert gw.browser_given is False
+
+
+@needs_browser
+def test_failed_login_gives_no_session_and_a_clear_reason(settings, tmp_path, monkeypatch):
+    """Regression: a wrong test password used to give the agent a 'logged in' session that only showed the login page."""
+    app = FakeWebApp(password="the-right-one")
+    monkeypatch.setenv("STLC_TEST_USERNAME", app.user)
+    monkeypatch.setenv("STLC_TEST_PASSWORD", "a-wrong-one")
+    try:
+        from stlc.services.automation.discovery import run_discovery
+        from stlc.services.automation.discovery_worker import LOGIN_FAILED
+        design = m.TestDesignPackage(test_cases=[m.TestCase(id="TC-001", title="t", objective="o", test_type="WEB_UI")])
+        session, why = open_session_for(_cfg(app.url), settings, design, ["TC-001"], tmp_path)
+        assert session is None and LOGIN_FAILED in why
+        assert run_discovery(_cfg(app.url), settings)[1] == LOGIN_FAILED
+        monkeypatch.setenv("STLC_TEST_PASSWORD", "the-right-one")
+        with BrowserSession(_cfg(app.url), settings, tmp_path / "ok") as b:
+            assert b.ready_info["login"] == "ok"
+    finally:
+        app.close()
+
+
+@needs_browser
+def test_automation_step_notes_why_there_was_no_inspection(make, monkeypatch):
+    app = FakeWebApp(password="the-right-one")
+    monkeypatch.setenv("STLC_TEST_USERNAME", app.user)
+    monkeypatch.setenv("STLC_TEST_PASSWORD", "a-wrong-one")
+    try:
+        ctx, orch, gw = make()
+        ctx.project.save(ctx.project.get().model_copy(update={"web_base_url": app.url, "api_base_url": app.url + "/api",
+                                                             "allow_ui_discovery": True}))
+        st = run_to_execution_gate(ctx, orch)
+        assert gw.browser_given is False
+        notes = ctx.store.load(st.automation).generation_notes
+        assert any("no live browser inspection" in n and "could not log in" in n for n in notes)
+        assert "BROWSER_SESSION_UNAVAILABLE" in {e["event"] for e in ctx.store.audit_events()}
+    finally:
+        app.close()

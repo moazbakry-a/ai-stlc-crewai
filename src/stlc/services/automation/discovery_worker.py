@@ -63,6 +63,10 @@ def _snap(page, label: str, limit: int) -> dict:
     return {"label": label, "url": page.url, "title": page.title(), "snapshot": _aria(page)[:limit]}
 
 
+LOGIN_FAILED = ("the test account could not log in: the login form is still shown after submitting it. "
+                "Check STLC_TEST_USERNAME / STLC_TEST_PASSWORD in .env (try them in a normal browser).")
+
+
 class _Guard:
     """Network-level read-only + same-domain guard, installed AFTER the worker's own login."""
 
@@ -83,7 +87,8 @@ class _Guard:
 
 
 def open_browser(p, base: str, hosts: set[str], user: str, pw: str):
-    """-> (browser, context, page, guard, pages_seen). Logs in (the only moment writes are possible), then locks the session down."""
+    """-> (browser, context, page, guard, pages_seen, login). Logs in (the only moment writes are possible), then locks the session down.
+    login: "ok" | "failed" (the login form is still shown afterwards) | "no-credentials" | "no-login-form"."""
     browser = p.chromium.launch()
     context = browser.new_context(accept_downloads=False, viewport={"width": 1366, "height": 900}, service_workers="block")
     page = context.new_page()
@@ -93,19 +98,24 @@ def open_browser(p, base: str, hosts: set[str], user: str, pw: str):
     page.goto(base, wait_until="domcontentloaded")
     _settle(page)
     pages.append(("landing page", page.url))
-    if user and pw:
-        pwd = page.locator("input[type=password]")
-        if pwd.count():
-            field = page.locator("input:not([type=password]):not([type=hidden]):not([type=checkbox]):not([type=radio])").first
-            field.fill(user)
-            pwd.first.fill(pw)
-            pwd.first.press("Enter")
-            _settle(page)
-            pages.append(("after login with the test account", page.url))
+    pwd = page.locator("input[type=password]")
+    login = "no-credentials" if not (user and pw) else "no-login-form" if not pwd.count() else ""
+    if not login:
+        field = page.locator("input:not([type=password]):not([type=hidden]):not([type=checkbox]):not([type=radio])").first
+        field.fill(user)
+        pwd.first.fill(pw)
+        pwd.first.press("Enter")
+        try:                                    # single-page apps log in with an async request: wait for the form to go away
+            pwd.first.wait_for(state="hidden", timeout=15000)
+        except Exception:
+            pass
+        _settle(page)
+        login = "failed" if pwd.count() and pwd.first.is_visible() else "ok"
+        pages.append(("after login with the test account" if login == "ok" else "login FAILED - still on the login form", page.url))
     guard = _Guard(hosts)
     context.route("**/*", guard)
     context.on("page", lambda extra: extra.close() if extra != page else None)     # no popups / new windows
-    return browser, context, page, guard, pages
+    return browser, context, page, guard, pages, login
 
 
 # ------------------------------------------------------------------------------------------------ one-shot discovery
@@ -116,8 +126,10 @@ def discover(req: dict) -> dict:
     try:
         from playwright.sync_api import sync_playwright
         with sync_playwright() as p:
-            browser, _ctx, page, _guard, seen_pages = open_browser(p, base, hosts, os.environ.get("STLC_DISC_USER", ""),
-                                                                   os.environ.get("STLC_DISC_PASS", ""))
+            browser, _ctx, page, _guard, seen_pages, login = open_browser(p, base, hosts, os.environ.get("STLC_DISC_USER", ""),
+                                                                          os.environ.get("STLC_DISC_PASS", ""))
+            if login == "failed":
+                out["error"] = LOGIN_FAILED
             out["pages"].append(_snap(page, seen_pages[-1][0], limit))
             host, seen = urlparse(base).netloc, {page.url}
             for href in page.eval_on_selector_all("a[href]", "els => els.map(e => e.href)"):
@@ -255,12 +267,13 @@ def serve() -> int:
     try:
         from playwright.sync_api import sync_playwright
         p = sync_playwright().start()
-        browser, _ctx, page, guard, seen = open_browser(p, base, hosts, os.environ.get("STLC_DISC_USER", ""), os.environ.get("STLC_DISC_PASS", ""))
+        browser, _ctx, page, guard, seen, login = open_browser(p, base, hosts, os.environ.get("STLC_DISC_USER", ""),
+                                                               os.environ.get("STLC_DISC_PASS", ""))
     except Exception as e:      # noqa: BLE001
         reply({"ready": False, "error": f"{type(e).__name__}: {str(e)[:300]}"})
         return 1
     session = Session(page, guard, base, hosts, setup.get("evidence_dir", ""), int(setup.get("limit", 4000)))
-    reply({"ready": True, "logged_in": len(seen) > 1, **session._state(with_snapshot=False)})
+    reply({"ready": True, "login": login, "logged_in": login == "ok", **session._state(with_snapshot=False)})
     commands = {"navigate": session.navigate, "snapshot": session.snapshot, "find": session.find, "navigation": session.navigation,
                 "open": session.open, "screenshot": session.screenshot}
     for line in sys.stdin:

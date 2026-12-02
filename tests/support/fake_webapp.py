@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
 
 LOGIN = """<!doctype html><html><head><title>Login</title></head><body>
 <h1>Sign in</h1>
@@ -37,9 +38,9 @@ PROJECTS = """<!doctype html><html><head><title>Projects</title></head><body><h1
 
 
 class FakeWebApp:
-    def __init__(self, user: str = "alice@example.com"):
+    def __init__(self, user: str = "alice@example.com", password: str | None = None):
         self.requests: list[tuple[str, str]] = []
-        self.user = user
+        self.user, self.password = user, password          # password=None accepts any password
         app = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -69,7 +70,9 @@ class FakeWebApp:
             def _write(self):
                 app.requests.append((self.command, self.path))
                 length = int(self.headers.get("Content-Length") or 0)
-                self.rfile.read(length)
+                form = parse_qs(self.rfile.read(length).decode())
+                if self.path == "/login" and app.password is not None and form.get("p", [""])[0] != app.password:
+                    return self._send(200, LOGIN.replace("<h1>Sign in</h1>", "<h1>Sign in</h1><p role=alert>Wrong username or password.</p>"))
                 if self.path == "/login":
                     return self._send(303, headers={"Location": "/app", "Set-Cookie": "session=ok; Path=/"})
                 return self._send(200, "changed")

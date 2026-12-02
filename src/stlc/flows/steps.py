@@ -213,6 +213,8 @@ class PhaseSteps:
             if browser.pages_inspected() == 0:
                 draft.generation_notes.append("WARNING: the agent did not inspect the live UI; locators were not verified against it.")
             c.store.audit("BROWSER_INSPECTION", details={"calls": browser.calls, "pages": visited[:30], "folder": str(folder)})
+        elif why:
+            draft.generation_notes = list(draft.generation_notes) + [f"WARNING: no live browser inspection - {why[:300]}"]
         lineage = st.automation.artifact_id if st.automation else None
         ref, _ = c.automation.create_package(draft, st.design, design, cfg, lineage=lineage)
         st = st.model_copy(update={"automation": ref})

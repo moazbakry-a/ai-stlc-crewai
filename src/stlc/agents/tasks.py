@@ -96,9 +96,12 @@ TASKS: dict[str, TaskSpec] = {t.name: t for t in [
 TOOL_ONLY_TASKS = {"execute_approved_automation": "Fixed, allow-listed pytest invocation owned by services/execution/runner.py (no LLM-composed commands)."}
 
 
-def make_guardrail(check: Callable[[BaseModel], list[str]]):
-    """CrewAI function guardrail: receives the TaskOutput, returns (True, output) or (False, feedback for ONE bounded retry)."""
+def make_guardrail(check: Callable[[BaseModel], list[str]], calls: dict | None = None):
+    """CrewAI function guardrail: receives the TaskOutput, returns (True, output) or (False, feedback for ONE bounded retry).
+    `calls["n"]` (optional) counts every invocation, including schema failures, so a check can tell the first attempt from the last."""
     def guardrail(output):
+        if calls is not None:
+            calls["n"] = calls.get("n", 0) + 1
         model = getattr(output, "pydantic", None)
         if model is None:
             return False, "The output did not match the required structured schema. Return only the requested object."

@@ -12,7 +12,7 @@ requirements ─► readiness gate ─► TEST PLAN ─► TEST DESIGN ─► AU
 * **Streamlit** dashboard for the humans; **SQLite** is the source of truth (immutable, versioned, hash-bound artifacts).
 * Runs on your machine with a **free-tier cloud LLM** (no paid services, no local model; CrewAI telemetry/tracing is switched off through environment defaults).
 
-> **Status.** The offline test-suite runs against the real packages (CrewAI 1.15, Pydantic 2.12, pytest 9, Streamlit 1.67): **90 passed, 1 skipped** (the skipped test needs a real LLM key). See [What was and was not verified](#what-was-and-was-not-verified).
+> **Status.** The offline test-suite runs against the real packages (CrewAI 1.15, Pydantic 2.12, pytest 9, Streamlit 1.67): **92 passed, 1 skipped** (the skipped test needs a real LLM key). See [What was and was not verified](#what-was-and-was-not-verified).
 
 ---
 
@@ -150,6 +150,9 @@ the approved automation candidates include web-UI/integration test cases.
 * **Untrusted content:** page text could try to instruct the model. Tool output is labelled as application data, and nothing the agent writes runs
   before the deterministic static checks and your explicit approval. Self-healing is unchanged: a repair may change a locator only with evidence from
   the snapshot captured at the moment of failure.
+* **Login is verified.** If the login form is still shown after the worker submits it, there is no live session (inspecting only the
+  login page would mislead the agent): generation continues without browser tools, and the package's generation notes and the audit log say
+  why ("the test account could not log in ... check STLC_TEST_USERNAME / STLC_TEST_PASSWORD").
 * **Limits.** GET requests with side effects (e.g. a `GET /logout` link) are refused by name, not by the network guard. Set `STLC_DISABLE_BROWSER_TOOLS=1`
   to keep the one-shot snapshots but give the agent no live session.
 
@@ -196,7 +199,7 @@ the whole workflow end to end through the real CrewAI Flow and the direct path �
 rejection limits, retry) → execution with classification, flaky detection, bounded self-healing, weakened-repair rejection, environment/data errors, timeout kill, redaction, authorisation revocation →
 closure report with deterministic metrics → HTML/PDF/JSON/CSV/XLSX/JUnit exports; parsers, static checks, diff guard, classifier, integrity check, CLI, testing sessions, and every Streamlit page rendered
 with Streamlit's `AppTest` (empty and with a full cycle of data), and the read-only browser inspection with real Chromium against a local fake web app
-(`tests/test_browser_inspection.py`; skipped when Chromium is not installed). `tests/test_regressions.py` covers the bugs found in the pipeline review. Result: **90 passed, 1 skipped.**
+(`tests/test_browser_inspection.py`; skipped when Chromium is not installed). `tests/test_regressions.py` covers the bugs found in the pipeline review. Result: **92 passed, 1 skipped.**
 
 **Not verified — you must run these:**
 1. Real LLM calls (`tests/test_flow_crewai.py` live test; run `stlc doctor --live` with a real key). Prompt quality and provider-specific structured-output quirks can only be judged with a real model.
