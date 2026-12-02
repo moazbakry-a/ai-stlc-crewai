@@ -12,7 +12,7 @@ requirements ─► readiness gate ─► TEST PLAN ─► TEST DESIGN ─► AU
 * **Streamlit** dashboard for the humans; **SQLite** is the source of truth (immutable, versioned, hash-bound artifacts).
 * Runs on your machine with a **free-tier cloud LLM** (no paid services, no local model; CrewAI telemetry/tracing is switched off through environment defaults).
 
-> **Status honesty.** This PoC was built in a sandbox *without internet access*, so `crewai`, `streamlit`, `pytest` and `pydantic` could not be installed there. See [What was and was not verified](#what-was-and-was-not-verified) before trusting any claim. Your first action should be `pytest` on your machine.
+> **Status.** The offline test-suite runs against the real packages (CrewAI 1.15, Pydantic 2.12, pytest 9, Streamlit 1.67): **81 passed, 1 skipped** (the skipped test needs a real LLM key). See [What was and was not verified](#what-was-and-was-not-verified).
 
 ---
 
@@ -57,7 +57,20 @@ With no key configured the dashboard, settings, requirement editing and stored a
 6. Execution runs, failures are classified, eligible script problems get ≤ 2 bounded repair cycles; you approve the outcome.
 7. **Reports & Traceability**: approve the closure report → HTML, PDF, JSON, CSV, XLSX and JUnit files are written to `data/artifacts/reports/…`.
 
-CLI helpers: `stlc init | doctor | status | import-requirements FILE [--confirm --stakeholder-reviewed] | advance | approve GATE | validate | backup | export-report`.
+CLI helpers: `stlc init | doctor | status | import-requirements FILE [--confirm --stakeholder-reviewed] | advance | approve GATE | new-session [--name N] [--clear-data] | validate | backup | export-report`.
+
+A ready-made example input lives in `samples/vikunja/` (requirements for the open-source Vikunja task manager plus its OpenAPI spec — upload the spec under *Settings → API specification*).
+
+### Testing sessions
+
+A *session* is one testing cycle. Both options are in the sidebar (**Session**) and under *Settings & Audit → Sessions & data*; they are disabled while a background job runs.
+
+| Option | What happens | What is kept |
+|---|---|---|
+| **Start new session** | The current session is closed (its final status and artifact IDs are recorded in the session history) and the workflow returns to requirements intake with an empty draft. | Everything: artifacts, approvals, runs, evidence, reports and the audit log stay stored and auditable. IDs keep counting, so nothing clashes. |
+| **New session & clear data** | Permanently deletes the database (including the immutable tables), generated scripts, run evidence, uploads, logs and exported reports, then starts empty. Requires typing `CLEAR`. | Optional database backup in `data/backups/` (on by default) and, optionally, the target/authorisation settings. |
+
+CLI: `stlc new-session --name "Sprint 14"` and `stlc new-session --clear-data [--no-backup] [--reset-settings] [--yes]`.
 
 ---
 
@@ -146,15 +159,15 @@ Not implemented (out of PoC scope): user accounts/RBAC, parallel jobs, auto-open
 
 ## 6. What was and was not verified
 
-**Verified (in the sandbox, with throwaway stand-ins for `pydantic` and `pytest` that are *not* part of this project):**
-the whole workflow end-to-end with a scripted fake gateway and a fake pytest process — baseline → readiness (clarification/reassessment bounds) → plan/design/automation approvals (stale hash, double click, rejection limits, retry) →
-execution with classification, flaky detection, bounded self-healing, weakened-repair rejection, environment/data errors, timeout kill, redaction, authorisation revocation → closure report with deterministic metrics →
-HTML/PDF/JSON/CSV/XLSX/JUnit exports; plus parsers (md/csv/xlsx/docx/pdf/yaml/OpenAPI), static checks, diff guard, classifier, integrity check, CLI, and every Streamlit page function executed against a fake `streamlit` at each workflow state. Result: **43 passed, 0 failed, 2 skipped.**
+**Verified with the real packages** (CrewAI 1.15.45, Pydantic 2.12, pytest 9.2, Streamlit 1.67, Python 3.12) using a scripted fake gateway and a fake pytest process:
+the whole workflow end to end through the real CrewAI Flow and the direct path — baseline → readiness (clarification/reassessment bounds) → plan/design/automation approvals (stale hash, double click,
+rejection limits, retry) → execution with classification, flaky detection, bounded self-healing, weakened-repair rejection, environment/data errors, timeout kill, redaction, authorisation revocation →
+closure report with deterministic metrics → HTML/PDF/JSON/CSV/XLSX/JUnit exports; parsers, static checks, diff guard, classifier, integrity check, CLI, testing sessions, and every Streamlit page rendered
+with Streamlit's `AppTest` (empty and with a full cycle of data). `tests/test_regressions.py` covers the bugs found in the pipeline review. Result: **81 passed, 1 skipped.**
 
 **Not verified — you must run these:**
-1. `pytest` with the *real* pytest + Pydantic v2 (stand-ins can differ on validation edge cases).
-2. **Everything that touches CrewAI** (`CrewAIGateway`, `STLCFlow`, agent/task/tool construction). I checked the API surface against the CrewAI 1.15 docs (`Flow/@start/@listen/@router`, `Agent`, `Task(output_pydantic, guardrail, guardrail_max_retries)`, `Crew.kickoff(inputs=…)`, `LLM(model="provider/model")`) but could not import or run it. The two skipped tests (`tests/test_flow_crewai.py`, Streamlit `AppTest`) run automatically once those packages are installed.
-3. Real Playwright runs against a real target, and real LLM output quality (prompts are first drafts; expect to tune them).
+1. Real LLM calls (`tests/test_flow_crewai.py` live test; run `stlc doctor --live` with a real key). Prompt quality and provider-specific structured-output quirks can only be judged with a real model.
+2. Real Playwright runs against a real target application.
 
 If something fails on first run, the most likely places are: CrewAI version differences in `agents/gateway.py` / `flows/stlc_flow.py`, and provider-specific structured-output quirks.
 
@@ -162,14 +175,15 @@ If something fails on first run, the most likely places are: CrewAI version diff
 
 ```
 app.py                       Streamlit entry point
-src/stlc/config/             .env settings, LLM factory
+src/stlc/config/             .env settings, LLM factory, file logging (data/logs/stlc.log)
 src/stlc/domain/             enums + all Pydantic contracts
 src/stlc/database/store.py   SQLite store
 src/stlc/agents/             agents.yaml, tasks (+guardrails), tools, CrewAI gateway, gateway protocol
 src/stlc/flows/              engine.py (pure rules), steps.py, stlc_flow.py (CrewAI Flow), orchestrator.py
 src/stlc/services/           ingestion, validators, traceability, automation (static checks/workspace/package),
                              execution (runner/classifier/loop), reporting (closure/exporters/matrix)
-src/stlc/ui/app.py           Streamlit pages          src/stlc/cli/main.py   CLI
-tests/                       offline suite (fake gateway + fake pytest process)
-templates/ samples/          requirements template and sample
+src/stlc/ui/                 app.py (Streamlit pages), theme.py (styles + components)     src/stlc/cli/main.py   CLI
+.streamlit/config.toml       dashboard theme
+tests/                       offline suite (fake gateway + fake pytest process); test_regressions.py, test_sessions.py
+templates/ samples/          requirements template, small sample, samples/vikunja (full example + OpenAPI spec)
 ```

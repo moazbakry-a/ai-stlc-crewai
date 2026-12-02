@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from ..config.logs import configure_logging
 from ..config.settings import Settings
 from ..database.store import Store
 from ..services.approvals import ApprovalService
@@ -28,6 +29,7 @@ class Context:
     @classmethod
     def build(cls, settings: Settings, gateway=None, runner: RestrictedRunner | None = None, store: Store | None = None, lazy_gateway: bool = True) -> "Context":
         settings.ensure_dirs()
+        configure_logging(settings)
         store = store or Store(settings.db_path)
         store.init()
         automation = AutomationService(store, settings)
