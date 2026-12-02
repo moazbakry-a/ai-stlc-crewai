@@ -42,12 +42,27 @@ def api_base_url():
 
 
 @pytest.fixture
-def api_client(api_base_url):
+def api_client(api_base_url, request):
+    """httpx client on the API base URL. Every exchange is recorded (method, URL, status, body - never headers) so a failing
+    API test leaves the REAL responses as evidence: the repair agent must read response shapes from them, not guess."""
     headers = {}
     token = os.environ.get("STLC_API_TOKEN", "")
     if token:
         headers["Authorization"] = "Bearer " + token
-    with httpx.Client(base_url=api_base_url, headers=headers, timeout=15.0) as client:
+    log = []
+    request.node._stlc_http = log
+
+    def _record(response):
+        try:
+            response.read()
+            body = response.text[:1500]
+        except Exception:
+            body = "<unreadable body>"
+        sent = response.request.content.decode("utf-8", "replace")[:500] if response.request.content else ""
+        log.append(f"{response.request.method} {response.request.url} {('body=' + sent) if sent else ''}\\n"
+                   f"-> {response.status_code}\\n{body}")
+
+    with httpx.Client(base_url=api_base_url, headers=headers, timeout=15.0, event_hooks={"response": [_record]}) as client:
         yield client
 
 
@@ -68,6 +83,42 @@ def cleanup(api_client):
             pass
 
 
+_TEXT_INPUTS = ("input:not([type=password]):not([type=hidden]):not([type=checkbox]):not([type=radio])"
+                ":not([type=submit]):not([type=button]):not([type=search])")
+
+
+def login_with_test_account(page, path=None):
+    """Deterministic, app-independent form login (no AI-guessed locators). The password box is found by input[type=password]
+    - never by its label, which apps share with "show password" toggles - and the account field is the text input of the same
+    form. Login is done when the password box goes away; if it stays, the credentials are wrong (STLC_LOGIN_FAILED)."""
+    user, pw = _env("STLC_TEST_USERNAME"), _env("STLC_TEST_PASSWORD")
+    page.goto(path or os.environ.get("STLC_LOGIN_PATH", "/") or "/")
+    pwd = page.locator("input[type=password]").first
+    try:
+        pwd.wait_for(state="visible", timeout=15000)
+    except Exception:
+        pytest.fail(f"STLC_LOGIN_FORM_NOT_FOUND: no password field on {page.url}; set STLC_LOGIN_PATH to the login page path", pytrace=False)
+    form = page.locator("form").filter(has=page.locator("input[type=password]"))
+    scope = form.first if form.count() else page
+    scope.locator(_TEXT_INPUTS).first.fill(user)
+    pwd.fill(pw)
+    pwd.press("Enter")
+    try:                                        # single-page apps log in asynchronously: wait for the form to disappear
+        pwd.wait_for(state="hidden", timeout=15000)
+    except Exception:
+        pytest.fail("STLC_LOGIN_FAILED: the login form is still shown after submitting the test account "
+                    "(check STLC_TEST_USERNAME / STLC_TEST_PASSWORD)", pytrace=False)
+    page.wait_for_load_state("domcontentloaded")
+
+
+@pytest.fixture
+def logged_in_page(page):
+    """`page`, already logged in with the test account (STLC_TEST_USERNAME / STLC_TEST_PASSWORD). Use it in every UI test that
+    needs an authenticated user; only tests ABOUT the login form itself should use `page` and type into the form."""
+    login_with_test_account(page)
+    return page
+
+
 @pytest.fixture(autouse=True)
 def _short_default_timeouts(request):
     """Fail fast (default 10 s instead of 30 s) so a wrong locator does not stall the whole run; override with STLC_ACTION_TIMEOUT_MS."""
@@ -86,6 +137,14 @@ def pytest_runtest_makereport(item, call):
     report = outcome.get_result()
     page = item.funcargs.get("page") if hasattr(item, "funcargs") else None
     out = os.environ.get("STLC_EVIDENCE_DIR")
+    http_log = getattr(item, "_stlc_http", None)
+    if report.when == "call" and report.failed and http_log and out:
+        try:
+            Path(out).mkdir(parents=True, exist_ok=True)
+            name = re.sub(r"[^a-z0-9]+", "-", item.name.lower()).strip("-")
+            (Path(out) / f"{name}.http.txt").write_text("\\n\\n".join(http_log[-8:])[:12000], encoding="utf-8")
+        except Exception:
+            pass
     if report.when == "call" and report.failed and page is not None and out:
         try:
             Path(out).mkdir(parents=True, exist_ok=True)

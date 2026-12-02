@@ -334,6 +334,7 @@ class RepairRequest(BaseModel):
     evidence_paths: list[str] = Field(default_factory=list)
     page_snapshot: str = ""                          # URL + ARIA snapshot of the page when the test failed (the only evidence for locator changes)
     api_context: str = ""                           # API spec excerpt (exact methods/paths/body fields) for repairing wrong-URL/ID failures
+    http_log: str = ""                              # the failing test's REAL API requests + responses (status, body): the evidence for API repairs
     retry_history: list[str] = Field(default_factory=list)
     prior_repairs: list[str] = Field(default_factory=list)
     suspected_root_cause: str = ""
@@ -343,6 +344,10 @@ class RepairRequest(BaseModel):
     forbidden_changes: list[str] = Field(default_factory=list)
     approved_steps: list[str] = Field(default_factory=list)          # so the agent can see intent it must preserve
     approved_expected_result: str = ""
+    test_function: str = ""                                          # the failing function inside script_path
+    file_content: str = ""                                           # the COMPLETE current script_path (so a whole-file answer is possible)
+    related_test_case_ids: list[str] = Field(default_factory=list)  # other tests in the same file failing with the SAME error: fixed in one go
+    related_failures: list[str] = Field(default_factory=list)       # "TC-002 test_x: <error line>" for each related test
 
 
 class AutomationRepairDraft(BaseModel):

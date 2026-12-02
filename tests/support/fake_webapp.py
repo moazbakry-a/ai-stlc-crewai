@@ -38,9 +38,12 @@ PROJECTS = """<!doctype html><html><head><title>Projects</title></head><body><h1
 
 
 class FakeWebApp:
-    def __init__(self, user: str = "alice@example.com", password: str | None = None):
+    def __init__(self, user: str = "alice@example.com", password: str | None = None, show_password_toggle: bool = False):
         self.requests: list[tuple[str, str]] = []
         self.user, self.password = user, password          # password=None accepts any password
+        # like Vikunja: a "Show the password" button next to the field, so get_by_label("Password") matches TWO elements
+        self.login_html = LOGIN.replace('type="password"></label>', 'type="password"> <button type="button" aria-label="Show the password">o</button></label>') \
+            if show_password_toggle else LOGIN
         app = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -61,7 +64,7 @@ class FakeWebApp:
                 app.requests.append(("GET", self.path))
                 logged_in = "session=ok" in (self.headers.get("Cookie") or "")
                 if self.path in ("/", "/login"):
-                    return self._send(200, LOGIN) if not logged_in else self._send(303, headers={"Location": "/app"})
+                    return self._send(200, app.login_html) if not logged_in else self._send(303, headers={"Location": "/app"})
                 if not logged_in:
                     return self._send(303, headers={"Location": "/"})
                 pages = {"/app": APP.format(user=app.user), "/projects": PROJECTS, "/logout": "<p>bye</p>"}
@@ -72,7 +75,7 @@ class FakeWebApp:
                 length = int(self.headers.get("Content-Length") or 0)
                 form = parse_qs(self.rfile.read(length).decode())
                 if self.path == "/login" and app.password is not None and form.get("p", [""])[0] != app.password:
-                    return self._send(200, LOGIN.replace("<h1>Sign in</h1>", "<h1>Sign in</h1><p role=alert>Wrong username or password.</p>"))
+                    return self._send(200, app.login_html.replace("<h1>Sign in</h1>", "<h1>Sign in</h1><p role=alert>Wrong username or password.</p>"))
                 if self.path == "/login":
                     return self._send(303, headers={"Location": "/app", "Set-Cookie": "session=ok; Path=/"})
                 return self._send(200, "changed")

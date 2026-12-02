@@ -51,11 +51,22 @@ def evidence_belongs_to(path: str, function: str) -> bool:
     slug = re.sub(r"[^a-z0-9]+", "-", function.lower()).strip("-")
     parts = re.split(r"[\\/]", path.lower())
     for part in parts:
-        stem = part[:-len(".aria.txt")] if part.endswith(".aria.txt") else part
+        stem = next((part[:-len(x)] for x in (".aria.txt", ".http.txt") if part.endswith(x)), part)
         stem = re.sub(r"-(chromium|firefox|webkit)$", "", stem)
         if stem == slug or stem.endswith("-" + slug):
             return True
     return False
+
+
+_ERROR_LINE = re.compile(r"(?m)((?:[A-Z]\w*\.\w+: )?(?:\w+Error|Error|Timeout\w*)\b:? [^\n]{3,200})")
+
+
+def error_signature(res: m.TestExecutionResult) -> str:
+    """The concrete error line (e.g. 'Locator.fill: Error: strict mode violation: get_by_label("Password") resolved to 2 elements'),
+    used to recognise tests that fail for the same reason. Durations are dropped; anything else must match exactly."""
+    mt = _ERROR_LINE.search(res.stack_trace or "")
+    sig = mt.group(1) if mt else res.error_summary
+    return re.sub(r"\b\d+(?:\.\d+)?\s*ms\b", "", sig).strip()
 
 
 @dataclass
@@ -190,9 +201,19 @@ class ExecutionLoop:
                 break
             repaired: list[str] = []
             entries: dict[str, m.RepairHistoryEntry] = {}
-            for tc in todo:
-                issues[tc].attempts += 1
+            for group in self._group_by_cause(todo, final, cur):
+                tc, related = group[0], group[1:]
+                for member in group:
+                    issues[member].attempts += 1
                 req = self._build_request(tc, final[tc], raws.get(tc), cur, ref, design, issues[tc].attempts, history, cfg)
+                if related:
+                    files = self.automation.files_of(cur)
+                    secrets = self.settings.secret_values()
+                    req = req.model_copy(update={
+                        "related_test_case_ids": related,
+                        "related_failures": [f"{r} {final[r].test_function}: {error_signature(final[r])}" for r in related],
+                        "code_excerpt": (req.code_excerpt + "".join("\n\n" + redact(function_source(files[req.script_path], final[r].test_function), secrets)
+                                                                    for r in related))[:8000]})
                 self.store.save_repair(req)
                 try:
                     draft = self.gateway.repair(req)
@@ -202,22 +223,32 @@ class ExecutionLoop:
                         repair_request_id=req.repair_request_id, status=RepairStatus.UNRESOLVED, root_cause="repair agent unavailable",
                         change_summary=str(e)[:300], repair_attempt_number=req.attempt_number), None, None, False
                 self.store.save_repair(req, result)
-                entry = m.RepairHistoryEntry(repair_request_id=req.repair_request_id, test_case_id=tc, attempt_number=req.attempt_number,
-                                             status=result.status, summary=result.change_summary or result.root_cause,
-                                             diff_reference=result.diff_reference, package_version_before=cur.version,
-                                             package_version_after=result.new_package_version)
-                entries[tc] = entry
-                history.append(entry)
+                for member in group:                # one shared repair, one history entry per test it covers
+                    entry = m.RepairHistoryEntry(repair_request_id=req.repair_request_id, test_case_id=member, attempt_number=req.attempt_number,
+                                                 status=result.status, summary=result.change_summary or result.root_cause,
+                                                 diff_reference=result.diff_reference, package_version_before=cur.version,
+                                                 package_version_after=result.new_package_version)
+                    entries[member] = entry
+                    history.append(entry)
                 if result.status == RepairStatus.REPAIRED and new_ref and new_pkg:
                     ref, cur = new_ref, new_pkg
-                    repaired.append(tc)
+                    repaired.extend(group)
                 else:
                     # NOT_ELIGIBLE / agent-declared UNRESOLVED / agent failure close the issue; only a guard-rejected repair may retry
-                    issues[tc].closed = not (retryable and issues[tc].attempts < max_cycles)
+                    for member in group:
+                        issues[member].closed = not (retryable and issues[member].attempts < max_cycles)
             if repaired:
                 prev_flaky = {tc for tc in repaired if final[tc].execution_health == H.FLAKY_TEST}
                 again = self._settle(ref, cur, self._run_tests(ref, cur, repaired, RunPurpose.POST_REPAIR, 1, cfg), cfg, force_verify=prev_flaky)
                 for tc, (cls, res, raw) in again.items():
+                    if cls.outcome == O.FAILED and cls.health == H.OK:
+                        # the test never reached this assertion before the AI rewrote it: the failure is as likely to come from the
+                        # repair (e.g. a guessed response shape) as from the product, so it is NOT reported as an application defect
+                        cls = Classification(O.BLOCKED, H.AUTOMATION_SCRIPT_ERROR,
+                                             f"Assertion failed only after an AI repair changed this test (before: {final[tc].error_summary[:80]}); "
+                                             f"not proven to be an application defect - review the repair diff: {res.error_summary[:150]}",
+                                             eligible_for_repair=True, root_cause_hint="assertion introduced/exposed by repair", confidence="LOW")
+                        res = res.model_copy(update={"status": cls.outcome, "execution_health": cls.health, "error_summary": cls.summary})
                     verdict[tc], final[tc], raws[tc] = cls, res, raw
                     entries[tc].outcome_after = f"{res.status.value}/{res.execution_health.value}"
                 self._resolve_unknowns(final, verdict)
@@ -247,6 +278,17 @@ class ExecutionLoop:
                                                          eligible_for_repair=p.proposed_health == H.AUTOMATION_SCRIPT_ERROR, confidence="LOW")
 
     # ------------------------------------------------------------------ repair plumbing
+    @staticmethod
+    def _group_by_cause(todo: list[str], final: dict, pkg: m.AutomationPackage) -> list[list[str]]:
+        """Tests in the SAME file failing with the SAME error line get ONE repair (e.g. a shared login step). Separate repairs
+        of the same file would each rebuild the file from a different starting point and undo each other."""
+        path_of = {r.script_id: r.file_path for r in pkg.records}
+        groups: dict[tuple[str, str], list[str]] = {}
+        for tc in todo:
+            key = (path_of.get(final[tc].automation_script_id, tc), error_signature(final[tc]))
+            groups.setdefault(key, []).append(tc)
+        return list(groups.values())
+
     def _build_request(self, tc: str, res: m.TestExecutionResult, raw: RawResult | None, pkg: m.AutomationPackage, ref: m.ArtifactRef,
                        design: m.TestDesignPackage, attempt: int, history: list[m.RepairHistoryEntry], cfg: m.ProjectConfig) -> m.RepairRequest:
         case = next((t for t in design.test_cases if t.id == tc), None)
@@ -255,8 +297,12 @@ class ExecutionLoop:
         secrets = self.settings.secret_values()
         snapshot = ""
         for ev in res.evidence_paths:                      # ARIA snapshot written by the generated conftest at the moment of failure
-            if ev.endswith(".aria.txt") and Path(ev).is_file():
+            if ev.endswith(".aria.txt") and Path(ev).is_file() and not snapshot:
                 snapshot = redact(Path(ev).read_text(encoding="utf-8", errors="replace"), secrets)[:5000]
+        http_log = ""
+        for ev in res.evidence_paths:                      # real API requests/responses written by the generated conftest (API analogue of the snapshot)
+            if ev.endswith(".http.txt") and Path(ev).is_file():
+                http_log = redact(Path(ev).read_text(encoding="utf-8", errors="replace"), secrets)[:6000]
                 break
         case_words = set((case.title.lower() if case else "").split())
         api_ctx = api_context_text(self.store, cfg, design.baseline_id, design.baseline_version, keywords=case_words, cap=6000)
@@ -264,8 +310,9 @@ class ExecutionLoop:
             repair_request_id=self.store.next_id("REP"), failure_category=res.execution_health, summary=res.error_summary[:300],
             test_case_id=tc, automation_id=pkg.artifact_id, automation_version=pkg.version, run_id=res.run_id, script_path=rec.file_path,
             code_excerpt=redact(function_source(files[rec.file_path], res.test_function), secrets)[:4000],
+            test_function=res.test_function, file_content=redact(files[rec.file_path], secrets)[:30000],
             stack_trace=redact(res.stack_trace, secrets)[:4000], log_excerpt=redact(raw.system_out[-1500:], secrets) if raw else "",
-            evidence_paths=res.evidence_paths, page_snapshot=snapshot, api_context=api_ctx, retry_history=[f"attempt {res.attempt}: {res.status.value}/{res.execution_health.value}"],
+            evidence_paths=res.evidence_paths, page_snapshot=snapshot, http_log=http_log, api_context=api_ctx, retry_history=[f"attempt {res.attempt}: {res.status.value}/{res.execution_health.value}"],
             prior_repairs=[f"{h.repair_request_id} ({h.status.value}): {h.summary[:120]}" for h in history if h.test_case_id == tc],
             suspected_root_cause=res.error_summary[:200], root_cause_confidence="MEDIUM", attempt_number=attempt,
             allowed_scope=ALLOWED_SCOPE, forbidden_changes=FORBIDDEN,

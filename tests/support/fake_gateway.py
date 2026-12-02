@@ -12,6 +12,8 @@ from stlc.domain.enums import (
 class FakeGateway:
     def __init__(self, readiness=("READY",), behaviors=None, automation_service=None, fail_on=None, unknowns=None, marker_style="id"):
         self.readiness = list(readiness)          # sequence of READY/BLOCKED answers, one per assess_readiness call
+        self.partial_repairs = False              # True: answer repairs with ONLY the fixed function(s), like real models often do
+        self.repair_requests = []
         self.behaviors = behaviors or {}          # candidate index -> pass|assert_fail|script_error|flaky|env_error|unfixable|weaken|skipped
         self.automation = automation_service
         self.fail_on = fail_on or {}              # method name -> exception to raise
@@ -106,7 +108,7 @@ class FakeGateway:
         funcs, lines = [], ["import pytest", "from playwright.sync_api import Page, expect", ""]
         for i, tc in enumerate([t for t in design.test_cases if t.id in candidate_ids]):
             kind = self.behaviors.get(i, "pass")
-            marker = {"script_error": "BROKEN", "weaken": "BROKEN", "flaky": "FLAKY_TIMING"}.get(kind, "")
+            marker = {"script_error": "BROKEN", "weaken": "BROKEN", "flaky": "FLAKY_TIMING", "assert_after_repair": "BROKEN"}.get(kind, "")
             fn = f"test_{tc.id.lower().replace('-', '_')}"
             mk = {"id": tc.id, "title": tc.title, "garbage": "some unrelated text"}[self.marker_style]
             lines += [f'@pytest.mark.testcase("{mk}")', f"def {fn}(page: Page):", f"    # FAKE: {kind} {marker}".rstrip(),
@@ -117,6 +119,7 @@ class FakeGateway:
 
     def repair(self, request):
         self._enter("repair")
+        self.repair_requests.append(request)
         self.snapshots.append(request.page_snapshot)
         code = (self.automation.package_dir(request.automation_id, request.automation_version) / request.script_path).read_text()
         func_chunk = request.code_excerpt
@@ -131,6 +134,8 @@ class FakeGateway:
         for token, repl in (("BROKEN", "fixed"), ("FLAKY_TIMING", "stable")):
             if token in func_chunk:
                 new = code.replace(func_chunk, func_chunk.replace(token, repl))     # only the failing function
+                if self.partial_repairs:
+                    new = func_chunk.replace(token, repl)
                 return m.AutomationRepairDraft(status=RepairStatus.REPAIRED, root_cause=f"{token} replaced", evidence=[request.summary],
                                                changed_files=[m.DraftFile(path=request.script_path, content=new)], change_summary=f"{token} -> {repl}")
         return m.AutomationRepairDraft(status=RepairStatus.NOT_ELIGIBLE, root_cause="nothing to repair")

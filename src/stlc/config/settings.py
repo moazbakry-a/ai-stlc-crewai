@@ -110,7 +110,7 @@ class Settings:
 
     def secret_values(self) -> list[str]:
         """Values that must never appear in logs/reports/prompts (used by the redactor)."""
-        vals = [self.llm_api_key] + [self.credential(n) for n in self.auth_env_vars]
+        vals = [self.llm_api_key] + [self.credential(n) for n in (*self.auth_env_vars, "STLC_TEST_USERNAME", "STLC_TEST_PASSWORD")]
         return [v for v in vals if v and len(v) >= 4]
 
     def ensure_dirs(self) -> None:

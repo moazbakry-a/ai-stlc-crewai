@@ -100,6 +100,12 @@ def open_browser(p, base: str, hosts: set[str], user: str, pw: str):
     pages.append(("landing page", page.url))
     pwd = page.locator("input[type=password]")
     login = "no-credentials" if not (user and pw) else "no-login-form" if not pwd.count() else ""
+    if pwd.count():                             # the login form as the browser shows it BEFORE logging in (for tests of the login form)
+        try:
+            login_form_snapshot = _aria(page)
+        except Exception:
+            login_form_snapshot = ""
+        pages.append(("login page (before login) - authenticated tests use the logged_in_page fixture instead", page.url, login_form_snapshot))
     if not login:
         field = page.locator("input:not([type=password]):not([type=hidden]):not([type=checkbox]):not([type=radio])").first
         field.fill(user)
@@ -130,6 +136,9 @@ def discover(req: dict) -> dict:
                                                                           os.environ.get("STLC_DISC_PASS", ""))
             if login == "failed":
                 out["error"] = LOGIN_FAILED
+            for label, url, *snap in seen_pages:
+                if snap and snap[0]:
+                    out["pages"].append({"label": label, "url": url, "title": "", "snapshot": snap[0][:limit]})
             out["pages"].append(_snap(page, seen_pages[-1][0], limit))
             host, seen = urlparse(base).netloc, {page.url}
             for href in page.eval_on_selector_all("a[href]", "els => els.map(e => e.href)"):
