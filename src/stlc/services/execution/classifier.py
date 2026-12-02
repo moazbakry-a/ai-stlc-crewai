@@ -12,7 +12,7 @@ from ...domain.enums import ExecutionHealth as H, TestOutcome as O
 ENV = [r"net::ERR_", r"ERR_CONNECTION", r"ERR_NAME_NOT_RESOLVED", r"httpx\.Connect(Error|Timeout)", r"ConnectionRefused", r"Connection refused",
        r"getaddrinfo failed", r"Name or service not known", r"Executable doesn't exist", r"playwright install", r"missing dependencies to run browsers",
        r"BrowserType\.launch", r"ECONNREFUSED", r"Page\.goto: Timeout", r"Max retries exceeded", r"Temporary failure in name resolution"]
-DATA = [r"STLC_MISSING_ENV", r"KeyError: ['\"]STLC_"]
+DATA = [r"STLC_MISSING_ENV", r"STLC_LOGIN_FAILED", r"STLC_LOGIN_FORM_NOT_FOUND", r"KeyError: ['\"]STLC_"]
 SCRIPT = [r"SyntaxError", r"IndentationError", r"\bImportError\b", r"ModuleNotFoundError", r"\bNameError\b", r"UnboundLocalError",
           r"fixture '[^']+' not found", r"strict mode violation", r"has no attribute", r"unexpected keyword argument", r"required positional argument",
           r"object is not callable", r"ERROR collecting", r"Locator\.(click|fill|check|uncheck|select_option|hover|press|type|dblclick|focus|text_content|inner_text|input_value|set_input_files)[^\n]*Timeout",

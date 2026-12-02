@@ -257,8 +257,36 @@ def _fields(doc: dict, schema) -> list[str]:
     return [f"{k}{'*' if k in required else ''}" for k in list((s.get("properties") or {}))[:12]]
 
 
+def _shape(doc: dict, schema, depth: int = 0) -> str:
+    """Compact response shape: 'Project' / '[Task]' / '{items: [Project], page, per_page, total, total_pages}'."""
+    ref = schema.get("$ref", "") if isinstance(schema, dict) else ""
+    s = _deref(doc, schema)
+    name = ref.rsplit("/", 1)[-1] if ref else ""
+    if s.get("type") == "array" or "items" in s and s.get("type") != "object" and not s.get("properties"):
+        return "[" + (_shape(doc, s.get("items", {}), depth + 1) or "?") + "]"
+    props = {k: v for k, v in (s.get("properties") or {}).items() if k != "$schema"}
+    lists = {k: v for k, v in props.items() if _deref(doc, v).get("type") == "array"}
+    if depth == 0 and lists and len(props) <= 8:           # an envelope (pagination etc.): spell the keys out
+        parts = [f"{k}: {_shape(doc, v, depth + 1)}" if k in lists else k for k, v in props.items()]
+        return "{" + ", ".join(parts) + "}"
+    if name:
+        return name
+    return "{" + ", ".join(list(props)[:8]) + "}" if props else ""
+
+
+def _returns(doc: dict, op: dict) -> str:
+    for code, resp in sorted((op.get("responses") or {}).items()):
+        if not str(code).startswith("2"):
+            continue
+        for _ctype, c in (_deref(doc, resp).get("content") or {}).items():
+            shape = _shape(doc, (c or {}).get("schema", {}))
+            return f"{code} -> {shape}" if shape else ""
+    return ""
+
+
 def summarize_openapi(doc: dict, limit: int = 400, max_chars: int = 60000) -> str:
-    """Compact, grounding-oriented summary: method, path, summary, path/query params (* = required), request-body fields, response codes."""
+    """Compact, grounding-oriented summary: method, path, summary, path/query params (* = required), request-body fields, response codes
+    and the success response SHAPE (so tests read list envelopes such as {items: [...]} correctly instead of guessing)."""
     lines = [f"OpenAPI {doc.get('openapi') or doc.get('swagger')}: {doc.get('info', {}).get('title', '')} v{doc.get('info', {}).get('version', '')}"]
     servers = [s.get("url", "") for s in doc.get("servers", []) if isinstance(s, dict)]
     if servers:
@@ -288,6 +316,8 @@ def summarize_openapi(doc: dict, limit: int = 400, max_chars: int = 60000) -> st
             codes = ",".join(sorted((op.get("responses") or {}).keys()))
             line = f"- {method.upper()} {path} - {op.get('summary', op.get('operationId', ''))} [responses: {codes}]"
             line += (f" params: {', '.join(plist)}" if plist else "") + (f" body: {', '.join(body)}" if body else "")
+            ret = _returns(doc, op)
+            line += f" returns: {ret}" if ret else ""
             size += len(line)
             if n > limit or size > max_chars:
                 lines.append(f"... truncated after {n - 1} operations")

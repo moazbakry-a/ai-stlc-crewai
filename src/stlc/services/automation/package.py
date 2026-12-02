@@ -10,6 +10,7 @@ from ...domain import models as m
 from ...domain.enums import ArtifactType, LinkType, ValidationLevel as L
 from .. import traceability as tr
 from ..validation.validators import validate_automation_mapping
+from .merge import merge_function_edits
 from .static_checks import diff_guard, extract_function_map, normalize_testcase_markers, run_static_checks, unified_diff
 from .workspace import Workspace, WorkspaceError, scaffold_files, sha256_text
 from urllib.parse import urlparse
@@ -115,7 +116,7 @@ class AutomationService:
             if f.path not in old_files:
                 guard.add(L.BLOCKER, "REPAIR_NEW_FILE", f"{f.path}: a repair may only change existing generated test files.", f.path)
             else:
-                new_files[f.path] = f.content
+                new_files[f.path] = merge_function_edits(old_files[f.path], f.content)   # a function-only answer is spliced, not taken as the whole file
         only_changed = {p: new_files[p] for p in new_files if new_files[p] != old_files[p]}
         if not only_changed and not guard.has_blocker:
             guard.add(L.BLOCKER, "REPAIR_NO_CHANGE", "The repair did not change any file.")

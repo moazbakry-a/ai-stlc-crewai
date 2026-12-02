@@ -119,9 +119,12 @@ class RestrictedRunner:
                     "STLC_ALLOWED_HOSTS": ",".join(h for h in (urlparse(cfg.web_base_url).hostname, urlparse(cfg.api_base_url).hostname) if h),
                     "STLC_BLOCK_EXTERNAL": os.environ.get("STLC_BLOCK_EXTERNAL", "0"),
                     "STLC_ACTION_TIMEOUT_MS": os.environ.get("STLC_ACTION_TIMEOUT_MS", "10000")})
+        if self.settings.credential("STLC_LOGIN_PATH"):
+            env["STLC_LOGIN_PATH"] = self.settings.credential("STLC_LOGIN_PATH")
         if run_dir is not None:
             env["STLC_EVIDENCE_DIR"] = str(Path(run_dir).resolve() / "evidence")
-        for name in sorted(set(self.settings.auth_env_vars) | set(cfg.auth_env_var_names)):   # only the configured credential NAMES are passed through
+        # the test account used by the app-owned `logged_in_page` fixture is always passed (same names the browser inspection uses)
+        for name in sorted(set(self.settings.auth_env_vars) | set(cfg.auth_env_var_names) | {"STLC_TEST_USERNAME", "STLC_TEST_PASSWORD"}):   # only the configured credential NAMES are passed through
             value = self.settings.credential(name)                                            # real environment first, then .env
             if value:
                 env[name] = value

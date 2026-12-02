@@ -26,4 +26,4 @@ def test_flow_does_nothing_at_a_human_gate(make):
 
 @pytest.mark.integration
 def test_real_llm_smoke():
-    pytest.skip("Run manually with a real LLM_API_KEY: stlc doctor --live")
+    pytest.skip("Needs a real LLM key; run manually:  stlc doctor --live")

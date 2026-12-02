@@ -54,13 +54,33 @@ def cmd_doctor(a) -> int:
     except Exception as e:      # noqa: BLE001
         print(f"  [FAIL]    database: {e}")
         bad += 1
+    if getattr(a, "live", False):
+        bad += _live_llm_check(s)
     return 1 if bad else 0
+
+
+def _live_llm_check(s: Settings) -> int:
+    """ONE tiny real request to the configured model (uses a little of your quota). Never prints the key."""
+    if llm_config_problems(s):
+        print("  [FAIL]    live LLM check skipped: the LLM is not configured.")
+        return 1
+    try:
+        from ..agents.definitions import configure_crewai_environment
+        from ..config.llm import build_llm
+        configure_crewai_environment()
+        reply = str(build_llm(s).call([{"role": "user", "content": "Reply with the single word OK."}]) or "")
+        print(f"  [ok]      live LLM call answered ({len(reply)} characters)")
+        return 0
+    except Exception as e:      # noqa: BLE001
+        from ..agents.gateway import friendly_error
+        print(f"  [FAIL]    live LLM call: {friendly_error(e, s.secret_values())}")
+        return 1
 
 
 def cmd_status(a) -> int:
     orch = _orch()
     st = orch.state()
-    print(f"Status : {st.status.value}\nWaiting: {orch.wait_text(st)}")
+    print(f"Session: {orch.ctx.store.current_session()['name']}\nStatus : {st.status.value}\nWaiting: {orch.wait_text(st)}")
     for name in ("baseline", "readiness", "plan", "design", "automation", "approved_automation", "outcome", "report"):
         ref = getattr(st, name)
         print(f"  {name:20s} {ref.artifact_id + ' v' + str(ref.version) if ref else '-'}")
@@ -97,6 +117,10 @@ def cmd_import(a) -> int:
 
 def cmd_advance(a) -> int:
     orch = _orch()
+    st = orch.state()
+    if st.status.value == "FAILED" and st.failed_from is not None:     # same as the dashboard's Resume button
+        print(f"Resuming the failed step {st.failed_from.value} (last error: {st.last_error[:160]})")
+        orch.resume_after_failure()
     if orch.run_foreground("cli-advance") is None:
         print("Another job is running (for example in the dashboard). Wait until it finishes, then try again.")
         return 2
@@ -129,6 +153,25 @@ def cmd_validate(a) -> int:
     return 1 if problems else 0
 
 
+def cmd_new_session(a) -> int:
+    from ..flows.orchestrator import WorkflowError
+    orch = _orch()
+    try:
+        if a.clear_data:
+            if not a.yes and input("This permanently deletes the database, scripts, evidence, uploads and reports. Type CLEAR to continue: ").strip() != "CLEAR":
+                print("Cancelled.")
+                return 1
+            info = orch.start_new_session_and_clear_data(a.reviewer, keep_settings=not a.reset_settings, backup=not a.no_backup)
+            print("All data cleared; a new empty session started." + (f" Backup: {info['backup']}" if info["backup"] else ""))
+        else:
+            orch.start_new_session(a.reviewer, a.name or "")
+            print(f"Started {orch.ctx.store.current_session()['name']}. Earlier artifacts stay stored and auditable.")
+    except WorkflowError as e:
+        print(e)
+        return 2
+    return 0
+
+
 def cmd_backup(a) -> int:
     ctx = _ctx()
     dest = Path(a.dest) if a.dest else ctx.settings.data_dir / "backups" / "stlc-backup.sqlite3"
@@ -152,7 +195,9 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="stlc", description="AI-powered STLC (CrewAI) - helper commands. UI: streamlit run app.py")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("init", help="create the local data folder and database").set_defaults(fn=cmd_init)
-    sub.add_parser("doctor", help="check dependencies, LLM configuration and settings (never prints secrets)").set_defaults(fn=cmd_doctor)
+    dr = sub.add_parser("doctor", help="check dependencies, LLM configuration and settings (never prints secrets)")
+    dr.add_argument("--live", action="store_true", help="also make ONE tiny real call to the configured LLM to prove the key works")
+    dr.set_defaults(fn=cmd_doctor)
     sub.add_parser("status", help="show the current workflow state").set_defaults(fn=cmd_status)
     i = sub.add_parser("import-requirements", help="parse a requirements file into the draft")
     i.add_argument("file")
@@ -167,6 +212,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--comments", default="")
     ap.add_argument("--reviewer", default="cli-user")
     ap.set_defaults(fn=cmd_approve)
+    ns = sub.add_parser("new-session", help="end the current testing session and start a new one (optionally clearing all data)")
+    ns.add_argument("--name", help="name of the new session")
+    ns.add_argument("--reviewer", default="cli")
+    ns.add_argument("--clear-data", action="store_true", help="permanently delete the database, scripts, evidence, uploads and reports")
+    ns.add_argument("--no-backup", action="store_true", help="with --clear-data: do not write a database backup first")
+    ns.add_argument("--reset-settings", action="store_true", help="with --clear-data: also forget the target/authorisation settings")
+    ns.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+    ns.set_defaults(fn=cmd_new_session)
     sub.add_parser("validate", help="check database integrity and traceability consistency").set_defaults(fn=cmd_validate)
     b = sub.add_parser("backup", help="write a consistent copy of the SQLite database")
     b.add_argument("dest", nargs="?")

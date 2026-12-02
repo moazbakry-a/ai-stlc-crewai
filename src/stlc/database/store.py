@@ -116,6 +116,8 @@ CREATE TABLE IF NOT EXISTS repairs (
   request_json TEXT NOT NULL, result_json TEXT, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, status TEXT NOT NULL,
   owner TEXT NOT NULL, started_at TEXT NOT NULL, finished_at TEXT, error TEXT, heartbeat TEXT);
+CREATE TABLE IF NOT EXISTS sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, started_at TEXT NOT NULL,
+  started_by TEXT NOT NULL, ended_at TEXT, ended_by TEXT, end_status TEXT, summary_json TEXT);
 CREATE TRIGGER IF NOT EXISTS artifacts_no_update BEFORE UPDATE ON artifacts BEGIN SELECT RAISE(ABORT, 'artifacts are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS artifacts_no_delete BEFORE DELETE ON artifacts BEGIN SELECT RAISE(ABORT, 'artifacts are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS approvals_no_update BEFORE UPDATE ON approvals BEGIN SELECT RAISE(ABORT, 'approvals are immutable'); END;
@@ -182,6 +184,9 @@ class Store:
             state = m.WorkflowState()
             c.execute("INSERT OR IGNORE INTO workflow(id, status, state_json, updated_at) VALUES (1, ?, ?, ?)",
                       (state.status.value, state.model_dump_json(), now_iso()))
+            if not c.execute("SELECT 1 FROM sessions WHERE ended_at IS NULL").fetchone():
+                n = c.execute("SELECT COUNT(*) AS n FROM sessions").fetchone()["n"]
+                c.execute("INSERT INTO sessions(name, started_at, started_by) VALUES (?, ?, 'system')", (f"Session {n + 1}", now_iso()))
 
     def schema_version(self) -> int:
         with self._read() as c:
@@ -439,6 +444,47 @@ class Store:
             row = c.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 1").fetchone()
         return dict(row) if row else None
 
+    # ------------------------------------------------------------------ testing sessions
+    def current_session(self) -> dict:
+        with self._read() as c:
+            row = c.execute("SELECT * FROM sessions WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1").fetchone()
+        return dict(row) if row else {"id": 0, "name": "Session", "started_at": "", "started_by": ""}
+
+    def list_sessions(self) -> list[dict]:
+        with self._read() as c:
+            rows = c.execute("SELECT * FROM sessions ORDER BY id DESC").fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["summary"] = json.loads(d.pop("summary_json") or "{}")
+            out.append(d)
+        return out
+
+    def end_session_and_start_new(self, actor: str, name: str = "", summary: dict | None = None) -> dict:
+        """Close the open session (recording how it ended) and open a new one with a fresh workflow. Artifacts, approvals and the
+        audit log are immutable and stay stored; only the *active* workflow pointer is reset."""
+        with self.tx() as c:
+            old = self.current_session()
+            st = self.get_workflow()
+            if old.get("id"):
+                c.execute("UPDATE sessions SET ended_at = ?, ended_by = ?, end_status = ?, summary_json = ? WHERE id = ?",
+                          (now_iso(), actor, st.status.value, json.dumps(summary or {}, default=str), old["id"]))
+            n = c.execute("SELECT COUNT(*) AS n FROM sessions").fetchone()["n"]
+            c.execute("INSERT INTO sessions(name, started_at, started_by) VALUES (?, ?, ?)", (name.strip() or f"Session {n + 1}", now_iso(), actor))
+            fresh = m.WorkflowState(message="New testing session: add requirements and confirm a baseline.")
+            self.set_workflow(fresh)
+            return self.current_session()
+
+    def wipe(self) -> None:
+        """Delete the whole database (including the immutable tables) and create an empty one. Caller ensures nothing is running."""
+        if getattr(self._local, "conn", None) is not None:
+            raise StoreError("cannot wipe the database inside a transaction")
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            f = Path(str(self.path) + suffix)
+            if f.exists():
+                f.unlink()
+        self.init()
+
     # ------------------------------------------------------------------ backup / export
     def backup(self, dest: str | Path) -> Path:
         dest = Path(dest)
@@ -457,7 +503,8 @@ class Store:
     def export_json(self) -> dict:
         out: dict[str, Any] = {"schema_version": self.schema_version(), "artifacts": [], "approvals": [], "audit": [],
                                "links": self.list_links(), "clarifications": self.list_clarifications(),
-                               "repairs": self.list_repairs(), "workflow": self.get_workflow().model_dump(mode="json")}
+                               "repairs": self.list_repairs(), "sessions": self.list_sessions(),
+                               "workflow": self.get_workflow().model_dump(mode="json")}
         for a in self.list_artifacts():
             out["artifacts"].append({"id": a.display_id, "type": a.type.value, "version": a.version, "hash": a.content_hash,
                                      "created_at": a.created_at, "content": a.content})

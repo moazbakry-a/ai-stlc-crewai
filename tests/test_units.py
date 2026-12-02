@@ -532,7 +532,7 @@ def test_gateway_guardrail_and_payload_for_automation_without_crewai(settings):
     ids = [t.id for t in design.test_cases]
     real = CrewAIGateway(settings, ctx.store)
     seen = {}
-    real._run = lambda task, payload, check: seen.update(task=task, payload=payload, check=check)
+    real._run = lambda task, payload, check, extra_tools=None, calls=None: seen.update(task=task, payload=payload, check=check, tools=extra_tools)
     real.create_automation(design, ids, ctx.project.get(), "fb", "API CONTEXT: PUT /projects/{id}/tasks")
     assert seen["task"] == "create_automation_package" and seen["payload"]["valid_test_case_ids"] == sorted(ids)
     assert "PUT /projects/{id}/tasks" in seen["payload"]["grounding"] and any("cleanup" in f for f in seen["payload"]["fixtures"])

@@ -12,7 +12,7 @@ requirements ─► readiness gate ─► TEST PLAN ─► TEST DESIGN ─► AU
 * **Streamlit** dashboard for the humans; **SQLite** is the source of truth (immutable, versioned, hash-bound artifacts).
 * Runs on your machine with a **free-tier cloud LLM** (no paid services, no local model; CrewAI telemetry/tracing is switched off through environment defaults).
 
-> **Status honesty.** This PoC was built in a sandbox *without internet access*, so `crewai`, `streamlit`, `pytest` and `pydantic` could not be installed there. See [What was and was not verified](#what-was-and-was-not-verified) before trusting any claim. Your first action should be `pytest` on your machine.
+> **Status.** The offline test-suite runs against the real packages (CrewAI 1.15, Pydantic 2.12, pytest 9, Streamlit 1.67): **92 passed, 1 skipped** (the skipped test needs a real LLM key). See [What was and was not verified](#what-was-and-was-not-verified).
 
 ---
 
@@ -57,7 +57,20 @@ With no key configured the dashboard, settings, requirement editing and stored a
 6. Execution runs, failures are classified, eligible script problems get ≤ 2 bounded repair cycles; you approve the outcome.
 7. **Reports & Traceability**: approve the closure report → HTML, PDF, JSON, CSV, XLSX and JUnit files are written to `data/artifacts/reports/…`.
 
-CLI helpers: `stlc init | doctor | status | import-requirements FILE [--confirm --stakeholder-reviewed] | advance | approve GATE | validate | backup | export-report`.
+CLI helpers: `stlc init | doctor | status | import-requirements FILE [--confirm --stakeholder-reviewed] | advance | approve GATE | new-session [--name N] [--clear-data] | validate | backup | export-report`.
+
+A ready-made example input lives in `samples/vikunja/` (requirements for the open-source Vikunja task manager plus its OpenAPI spec — upload the spec under *Settings → API specification*).
+
+### Testing sessions
+
+A *session* is one testing cycle. Both options are in the sidebar (**Session**) and under *Settings & Audit → Sessions & data*; they are disabled while a background job runs.
+
+| Option | What happens | What is kept |
+|---|---|---|
+| **Start new session** | The current session is closed (its final status and artifact IDs are recorded in the session history) and the workflow returns to requirements intake with an empty draft. | Everything: artifacts, approvals, runs, evidence, reports and the audit log stay stored and auditable. IDs keep counting, so nothing clashes. |
+| **New session & clear data** | Permanently deletes the database (including the immutable tables), generated scripts, run evidence, uploads, logs and exported reports, then starts empty. Requires typing `CLEAR`. | Optional database backup in `data/backups/` (on by default) and, optionally, the target/authorisation settings. |
+
+CLI: `stlc new-session --name "Sprint 14"` and `stlc new-session --clear-data [--no-backup] [--reset-settings] [--yes]`.
 
 ---
 
@@ -100,7 +113,7 @@ Waiting states are durable DB statuses, so Streamlit never blocks and you can cl
 |---|---|---|
 | **QA Lead** | readiness review, test plan, reviewer-feedback triage, optional phase QA review, closure narrative | read-only artifact lookup |
 | **Test Design** | scenarios, test cases, coverage matrix inputs, regression candidates | none |
-| **Senior Automation Engineer** | Playwright/HTTPX pytest files, repairs | read-only workspace reader, static-check tool |
+| **Senior Automation Engineer** | Playwright/HTTPX pytest files, repairs | static-check tool; during generation (opt-in) six read-only browser tools — see below |
 | **Execution** | proposes a class for results the deterministic classifier left UNKNOWN (evidence must literally occur in the logs) | read-only evidence reader |
 
 Tasks (`src/stlc/agents/tasks.py`): `assess_requirements_readiness`, `create_test_plan`, `triage_human_feedback`, `review_phase_quality`,
@@ -108,9 +121,44 @@ Tasks (`src/stlc/agents/tasks.py`): `assess_requirements_readiness`, `create_tes
 `create_test_closure_report` — each with a Pydantic `output_pydantic` model and a deterministic function guardrail built from the same validators the app uses.
 `execute_approved_automation` is **tool-only (no LLM)**: see deviations.
 
+### Browser inspection during script generation (opt-in)
+
+Enabled by the Settings checkbox *"Let the app inspect my target in a read-only browser"* (plus both authorisation confirmations and a web URL) and only when
+the approved automation candidates include web-UI/integration test cases.
+
+* **What the agent gets.** First, one-shot ARIA snapshots of the landing page, the page after login and a few linked pages (in the prompt). Then, for the
+  duration of `create_automation_package`, a live browser session with six tools:
+  `browser_navigate` (path inside the app → URL, title, ARIA snapshot), `browser_snapshot` (whole page or one element), `browser_find_elements`
+  (check a locator: count, uniqueness, role/name/accessible attributes of each match), `browser_navigation_elements` (nav regions, tab lists, menus, toggles,
+  same-domain links), `browser_open` (activate ONE tab / menu item / menu toggle / same-domain link to reach another UI state) and `browser_screenshot`
+  (saved for you; the model only gets the file path).
+* **Inspect first.** The task tells the agent to visit every page its UI tests use and verify every locator, preferring `get_by_role` + name,
+  `get_by_label`, `get_by_placeholder`. A deterministic guardrail rejects the first draft if no browser call was made; a second miss is accepted and flagged
+  in the package's generation notes, so a weak model cannot stall the pipeline. The notes also carry a factual summary from the session's own log
+  (calls, pages visited, log path) — visible on *Automation & Execution → Scripts → Generation notes & browser inspection*, with the screenshots.
+* **One browser host.** `services/automation/discovery_worker.py` serves both the one-shot snapshots and the interactive session (`--serve`, a JSON-lines
+  protocol), in a **subprocess**: Playwright's sync objects are bound to their thread while CrewAI runs flow methods and tools in worker threads, and the
+  test-account credentials exist only in that process. `services/automation/browser_session.py` is the parent side (lifetime, 45 s per command, 40-call
+  budget, domain check, redaction, `inspection_log.json` under `data/artifacts/automation/inspections/<time>/`).
+* **Read-only and same-domain, enforced in code:** the worker logs in with the test account itself; *after* that every request that is not
+  GET/HEAD/OPTIONS is aborted at the network level (so a click whose handler POSTs changes nothing), navigation to hosts other than the configured web/API
+  hosts is aborted, dialogs are dismissed, pop-ups closed, downloads and service workers off. There is no typing/filling tool. `browser_open` refuses
+  anything but tabs, menu items, links and menu/disclosure toggles, refuses names such as delete/save/submit/logout, form submit buttons and links that
+  look like logout/delete/download.
+* **No secrets to the model:** tools never return input values, cookies or storage; every reply is redacted (known secret values incl. the test
+  account's username/password, and token/password patterns); screenshots mask password fields and are not sent to the model.
+* **Untrusted content:** page text could try to instruct the model. Tool output is labelled as application data, and nothing the agent writes runs
+  before the deterministic static checks and your explicit approval. Self-healing is unchanged: a repair may change a locator only with evidence from
+  the snapshot captured at the moment of failure.
+* **Login is verified.** If the login form is still shown after the worker submits it, there is no live session (inspecting only the
+  login page would mislead the agent): generation continues without browser tools, and the package's generation notes and the audit log say
+  why ("the test account could not log in ... check STLC_TEST_USERNAME / STLC_TEST_PASSWORD").
+* **Limits.** GET requests with side effects (e.g. a `GET /logout` link) are refused by name, not by the network guard. Set `STLC_DISABLE_BROWSER_TOOLS=1`
+  to keep the one-shot snapshots but give the agent no live session.
+
 ### Data model (SQLite, `src/stlc/database/store.py`)
 Immutable `artifacts` (display ID + version + canonical-JSON SHA-256; UPDATE/DELETE blocked by triggers), `approvals` (bound to artifact version **and** hash; unique per gate+version ⇒ double-clicks are idempotent),
-`links` (REQ→AC→TC→script→run, repairs), append-only `audit`, `clarifications`, `test_results`, `repairs`, `jobs`, `counters` (collision-safe IDs: `REQ-001`, `AC-001`, `TC-001`, `AUT-001`, `RUN-001`, `REP-001`…).
+`links` (REQ→AC→TC→script→run, repairs), append-only `audit`, `clarifications`, `test_results`, `repairs`, `jobs`, `sessions`, `counters` (collision-safe IDs: `REQ-001`, `AC-001`, `TC-001`, `AUT-001`, `RUN-001`, `REP-001`…).
 
 ---
 
@@ -146,15 +194,16 @@ Not implemented (out of PoC scope): user accounts/RBAC, parallel jobs, auto-open
 
 ## 6. What was and was not verified
 
-**Verified (in the sandbox, with throwaway stand-ins for `pydantic` and `pytest` that are *not* part of this project):**
-the whole workflow end-to-end with a scripted fake gateway and a fake pytest process — baseline → readiness (clarification/reassessment bounds) → plan/design/automation approvals (stale hash, double click, rejection limits, retry) →
-execution with classification, flaky detection, bounded self-healing, weakened-repair rejection, environment/data errors, timeout kill, redaction, authorisation revocation → closure report with deterministic metrics →
-HTML/PDF/JSON/CSV/XLSX/JUnit exports; plus parsers (md/csv/xlsx/docx/pdf/yaml/OpenAPI), static checks, diff guard, classifier, integrity check, CLI, and every Streamlit page function executed against a fake `streamlit` at each workflow state. Result: **43 passed, 0 failed, 2 skipped.**
+**Verified with the real packages** (CrewAI 1.15.45, Pydantic 2.12, pytest 9.2, Streamlit 1.67, Python 3.12) using a scripted fake gateway and a fake pytest process:
+the whole workflow end to end through the real CrewAI Flow and the direct path — baseline → readiness (clarification/reassessment bounds) → plan/design/automation approvals (stale hash, double click,
+rejection limits, retry) → execution with classification, flaky detection, bounded self-healing, weakened-repair rejection, environment/data errors, timeout kill, redaction, authorisation revocation →
+closure report with deterministic metrics → HTML/PDF/JSON/CSV/XLSX/JUnit exports; parsers, static checks, diff guard, classifier, integrity check, CLI, testing sessions, and every Streamlit page rendered
+with Streamlit's `AppTest` (empty and with a full cycle of data), and the read-only browser inspection with real Chromium against a local fake web app
+(`tests/test_browser_inspection.py`; skipped when Chromium is not installed). `tests/test_regressions.py` covers the bugs found in the pipeline review. Result: **92 passed, 1 skipped.**
 
 **Not verified — you must run these:**
-1. `pytest` with the *real* pytest + Pydantic v2 (stand-ins can differ on validation edge cases).
-2. **Everything that touches CrewAI** (`CrewAIGateway`, `STLCFlow`, agent/task/tool construction). I checked the API surface against the CrewAI 1.15 docs (`Flow/@start/@listen/@router`, `Agent`, `Task(output_pydantic, guardrail, guardrail_max_retries)`, `Crew.kickoff(inputs=…)`, `LLM(model="provider/model")`) but could not import or run it. The two skipped tests (`tests/test_flow_crewai.py`, Streamlit `AppTest`) run automatically once those packages are installed.
-3. Real Playwright runs against a real target, and real LLM output quality (prompts are first drafts; expect to tune them).
+1. Real LLM calls (`tests/test_flow_crewai.py` live test; run `stlc doctor --live` with a real key). Prompt quality and provider-specific structured-output quirks can only be judged with a real model.
+2. Real Playwright runs against a real target application.
 
 If something fails on first run, the most likely places are: CrewAI version differences in `agents/gateway.py` / `flows/stlc_flow.py`, and provider-specific structured-output quirks.
 
@@ -162,14 +211,15 @@ If something fails on first run, the most likely places are: CrewAI version diff
 
 ```
 app.py                       Streamlit entry point
-src/stlc/config/             .env settings, LLM factory
+src/stlc/config/             .env settings, LLM factory, file logging (data/logs/stlc.log)
 src/stlc/domain/             enums + all Pydantic contracts
 src/stlc/database/store.py   SQLite store
 src/stlc/agents/             agents.yaml, tasks (+guardrails), tools, CrewAI gateway, gateway protocol
 src/stlc/flows/              engine.py (pure rules), steps.py, stlc_flow.py (CrewAI Flow), orchestrator.py
 src/stlc/services/           ingestion, validators, traceability, automation (static checks/workspace/package),
                              execution (runner/classifier/loop), reporting (closure/exporters/matrix)
-src/stlc/ui/app.py           Streamlit pages          src/stlc/cli/main.py   CLI
-tests/                       offline suite (fake gateway + fake pytest process)
-templates/ samples/          requirements template and sample
+src/stlc/ui/                 app.py (Streamlit pages), theme.py (styles + components)     src/stlc/cli/main.py   CLI
+.streamlit/config.toml       dashboard theme
+tests/                       offline suite (fake gateway + fake pytest process); test_regressions.py, test_sessions.py
+templates/ samples/          requirements template, small sample, samples/vikunja (full example + OpenAPI spec)
 ```

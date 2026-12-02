@@ -26,6 +26,17 @@ for node in nodes:
     body, outcome = "", "passed"
     if kind == "assert_fail":
         outcome, body = "failed", '<failure message="assert 200 == 201">tests/x.py:5: in %s\n    assert r.status_code == 201\nE   assert 200 == 201</failure>' % func
+    elif kind == "assert_after_repair":           # a script error whose "repair" only exposes an assertion (e.g. guessed response shape)
+        if "BROKEN" in chunk:
+            outcome, body = "failed", '<failure message="AttributeError: \'str\' object has no attribute \'get\'">E   AttributeError: \'str\' object has no attribute \'get\'</failure>'
+        else:
+            outcome, body = "failed", '<failure message="AssertionError: assert \'API Test Project\' in [\'items\', \'total\']">E   AssertionError: assert \'API Test Project\' in [\'items\', \'total\']</failure>'
+        import os
+        ev = Path(os.environ.get("STLC_EVIDENCE_DIR", ""))
+        if str(ev):
+            ev.mkdir(parents=True, exist_ok=True)
+            (ev / (re.sub(r"[^a-z0-9]+", "-", func.lower()).strip("-") + ".http.txt")).write_text(
+                'GET http://localhost:3456/api/v1/projects\n-> 200\n{"items": [{"id": 7, "title": "API Test Project"}], "total": 1}')
     elif kind in ("script_error", "weaken", "unfixable") and ("BROKEN" in chunk or kind == "unfixable"):
         outcome, body = "failed", '<failure message="NameError: name \'locator_x\' is not defined">E   NameError: name \'locator_x\' is not defined</failure>'
     elif kind == "flaky" and "FLAKY_TIMING" in chunk:

@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 import logging
+import shutil
+import sys
 import threading
 import traceback
+from datetime import datetime
 
 from ..agents.protocol import AgentError
 from ..config.llm import llm_ready, llm_status_message
+from ..config.logs import configure_logging, release_log_file
 from ..config.settings import SPEC_MAX_CLARIFICATION_CYCLES, SPEC_MAX_REFINEMENTS
 from ..domain import models as m
 from ..domain.enums import Decision, Gate, WorkflowStatus as S
@@ -32,6 +36,16 @@ WAIT_TEXT = {
 }
 RETRY_TARGET = {Gate.PHASE_1: S.TEST_PLAN_GENERATION, Gate.PHASE_2: S.TEST_DESIGN, Gate.PHASE_3_PRE_EXEC: S.AUTOMATION_GENERATION,
                 Gate.PHASE_3: S.EXECUTION_AND_BOUNDED_SELF_HEALING, Gate.PHASE_4: S.CLOSURE_REPORT_GENERATION}
+
+
+def _rmtree(folder, failures: list[str]) -> None:
+    """Remove a folder, collecting (not raising) paths that cannot be removed, e.g. a file still open on Windows."""
+    def record(_func, path, _exc):
+        failures.append(str(path))
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(folder, onexc=record)
+    else:
+        shutil.rmtree(folder, onerror=record)
 
 
 class WorkflowError(Exception):
@@ -169,6 +183,57 @@ class Orchestrator:
         self._ensure_idle()
         c.store.audit("RESUMED", details={"from": st.failed_from.value})
         return c.store.set_workflow(st.model_copy(update={"status": st.failed_from, "failed_from": None, "last_error": "", "message": "Resuming."}))
+
+    # ------------------------------------------------------------------ testing sessions
+    def session_summary(self, st: m.WorkflowState | None = None) -> dict:
+        st = st or self.state()
+        out: dict = {"final_status": st.status.value}
+        for name in ("baseline", "plan", "design", "approved_automation", "outcome", "report"):
+            ref = getattr(st, name)
+            if ref is not None:
+                out[name] = f"{ref.artifact_id} v{ref.version}"
+        if st.outcome:
+            try:
+                out["totals"] = self.ctx.store.load(st.outcome).totals.model_dump()
+            except Exception:     # noqa: BLE001 - a summary must never block ending a session
+                pass
+        return out
+
+    def start_new_session(self, reviewer: str = "user", name: str = "") -> m.WorkflowState:
+        """End the current testing session and start an empty one. Everything already produced stays stored and auditable
+        (artifacts are immutable); the requirement draft is emptied and the workflow returns to requirements intake."""
+        self._ensure_idle()
+        c = self.ctx
+        summary = self.session_summary()
+        with c.store.tx():
+            old = c.store.current_session()
+            new = c.store.end_session_and_start_new(reviewer, name, summary)
+            c.requirements.clear_draft()
+            c.store.audit("SESSION_STARTED", actor=reviewer, details={"ended": old.get("name"), "started": new["name"], "previous": summary})
+        return self.state()
+
+    def start_new_session_and_clear_data(self, reviewer: str = "user", keep_settings: bool = True, backup: bool = True) -> dict:
+        """Permanently delete the database, generated scripts, run evidence, uploads, logs and exported reports, then start empty.
+        Optionally writes a database backup first (data/backups, never cleared) and keeps the target/authorisation settings."""
+        self._ensure_idle()
+        c, s = self.ctx, self.ctx.settings
+        backup_path = None
+        if backup:
+            backup_path = c.store.backup(s.data_dir / "backups" / f"stlc-before-clear-{datetime.now().strftime('%Y%m%d-%H%M%S')}.sqlite3")
+        cfg = c.project.get() if keep_settings else None
+        c.store.wipe()
+        not_removed: list[str] = []
+        release_log_file()
+        for folder in (s.artifacts_dir, s.uploads_dir, s.logs_dir):
+            if folder.exists():
+                _rmtree(folder, not_removed)
+        s.ensure_dirs()
+        configure_logging(s)
+        if cfg is not None:
+            c.project.save(cfg)
+        info = {"backup": str(backup_path) if backup_path else None, "kept_settings": keep_settings, "not_removed": not_removed[:20]}
+        c.store.audit("DATA_CLEARED", actor=reviewer, details=info)
+        return info
 
     # ------------------------------------------------------------------ running
     def _flow_step(self) -> None:

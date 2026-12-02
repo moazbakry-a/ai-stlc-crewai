@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import re
+import time
 
 from ..agents.protocol import AgentError
 from ..domain import models as m
 from ..domain.enums import ArtifactType as A, Gate, LinkType, WorkflowStatus as S
 from ..services import traceability as tr
+from ..services.automation.browser_session import open_session_for
 from ..services.automation.discovery import run_discovery
 from ..services.automation.grounding import api_context_text
 from ..services.design import normalize_design
@@ -192,7 +194,27 @@ class PhaseSteps:
             return self._save(st, S.BLOCKED_AUTOMATION, "The approved design has no automation candidates, so there is nothing to automate. Adjust the design (new baseline/plan) or close the cycle.")
         cfg = c.project.get()
         feedback = self._feedback(st, Gate.PHASE_3_PRE_EXEC)
-        draft = self._gw().create_automation(design, cands, cfg, feedback, self._grounding(design, cands, cfg))
+        grounding = self._grounding(design, cands, cfg)
+        folder = c.settings.artifacts_dir / "automation" / "inspections" / time.strftime("%Y%m%dT%H%M%S")
+        browser, why = open_session_for(cfg, c.settings, design, cands, folder)
+        if why:
+            c.store.audit("BROWSER_SESSION_UNAVAILABLE", details={"reason": why[:300]})
+        try:
+            gw = self._gw()
+            draft = gw.create_automation(design, cands, cfg, feedback, grounding, browser=browser) if browser else \
+                gw.create_automation(design, cands, cfg, feedback, grounding)
+        finally:
+            if browser is not None:
+                browser.close()
+        if browser is not None:                     # facts from the session's own log, not from the model's account of it
+            visited = sorted({e["url"] for e in browser.log if e["url"] and not e["error"]})
+            draft.generation_notes = list(draft.generation_notes) + [
+                f"Browser inspection: {browser.calls} call(s), {len(visited)} page(s): {', '.join(visited)[:600]}. Log: {folder / 'inspection_log.json'}"]
+            if browser.pages_inspected() == 0:
+                draft.generation_notes.append("WARNING: the agent did not inspect the live UI; locators were not verified against it.")
+            c.store.audit("BROWSER_INSPECTION", details={"calls": browser.calls, "pages": visited[:30], "folder": str(folder)})
+        elif why:
+            draft.generation_notes = list(draft.generation_notes) + [f"WARNING: no live browser inspection - {why[:300]}"]
         lineage = st.automation.artifact_id if st.automation else None
         ref, _ = c.automation.create_package(draft, st.design, design, cfg, lineage=lineage)
         st = st.model_copy(update={"automation": ref})
