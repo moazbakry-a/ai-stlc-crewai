@@ -21,6 +21,9 @@ class FakeGateway:
         self.snapshots: list[str] = []
         self.grounding_seen = ""
         self.feedback_seen: dict[str, str] = {}
+        self.browser_script: list[tuple[str, dict]] = []
+        self.browser_seen: list[dict] = []
+        self.browser_given = False
         self._ready = True
 
     def ready(self) -> bool:
@@ -93,9 +96,12 @@ class FakeGateway:
         return m.TestDesignPackage(scenarios=scenarios, test_cases=cases, generation_notes=feedback)
 
     # ---- Automation
-    def create_automation(self, design, candidate_ids, cfg, feedback="", grounding=""):
+    def create_automation(self, design, candidate_ids, cfg, feedback="", grounding="", browser=None):
         self._enter("create_automation")
         self.grounding_seen = grounding
+        self.browser_given = browser is not None
+        for cmd, args in (self.browser_script if browser is not None else []):      # scripted "agent" inspection through the real session
+            self.browser_seen.append(browser.call(cmd, **args))
         self.feedback_seen["automation"] = feedback
         funcs, lines = [], ["import pytest", "from playwright.sync_api import Page, expect", ""]
         for i, tc in enumerate([t for t in design.test_cases if t.id in candidate_ids]):

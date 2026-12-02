@@ -447,6 +447,18 @@ def page_automation() -> None:
         st.caption(f"{pkg.artifact_id} v{pkg.version} · {len(pkg.records)} script file(s) · env var names used: {', '.join(pkg.env_var_names) or '-'}")
         with st.expander("Static validation", expanded=pkg.static_validation.has_blocker, icon=":material/rule:"):
             show_validation(pkg.static_validation)
+        if pkg.generation_notes or pkg.known_limitations:
+            with st.expander("Generation notes & browser inspection", icon=":material/travel_explore:"):
+                st.markdown(bullet(pkg.generation_notes + [f"Limitation: {x}" for x in pkg.known_limitations]))
+                for note in pkg.generation_notes:
+                    if note.startswith("Browser inspection:") and "Log: " in note:
+                        folder = Path(note.rsplit("Log: ", 1)[1].strip()).parent
+                        shots = sorted(folder.glob("*.png")) if folder.is_dir() else []
+                        if shots:
+                            st.caption("Screenshots taken by the agent (password fields masked; never sent to the model)")
+                            cols = st.columns(3)
+                            for i, shot in enumerate(shots[:9]):
+                                cols[i % 3].image(str(shot), caption=shot.stem)
         for rec in pkg.records:
             with st.expander(f"`{rec.file_path}` · {', '.join(t for f in rec.functions for t in f.test_case_ids)}", icon=":material/code:"):
                 st.code(ctx.automation.workspace_of(pkg).read(rec.file_path), language="python")
@@ -549,8 +561,9 @@ def page_settings() -> None:
             auth = st.text_input("Auth description (no secrets)", cfg.auth_description)
             own = st.checkbox("I own this application or I am authorised to test it.", cfg.authorized_to_test)
             nonprod = st.checkbox("This is a development / test / staging environment, not production.", cfg.non_production_confirmed)
-            discover = st.checkbox("Let the app take read-only snapshots of my target's pages (logs in with the test account) so generated UI tests "
-                                   "use real labels instead of guesses.", cfg.allow_ui_discovery)
+            discover = st.checkbox("Let the app inspect my target in a read-only browser (logs in with the test account): page snapshots before generation, "
+                                   "and live browser tools the Automation Engineer uses to verify locators. Non-GET requests and other domains are blocked.",
+                                   cfg.allow_ui_discovery)
             if st.form_submit_button("Save settings", type="primary", icon=":material/save:"):
                 problems = ctx.project.save(m.ProjectConfig(web_base_url=web, api_base_url=api, env_label=label, environment_notes=env_notes,
                                                             test_data_notes=data_notes, auth_description=auth,

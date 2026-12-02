@@ -83,7 +83,7 @@ class ProjectConfig(BaseModel):
     authorized_to_test: bool = False                # user owns/is authorised to test the target
     non_production_confirmed: bool = False          # target is dev/test/staging
     api_context: str = ""                           # summary of an uploaded OpenAPI spec (methods, paths, body fields): grounding for API tests
-    allow_ui_discovery: bool = False                # opt-in: let the app take read-only ARIA snapshots of the target to ground UI locators
+    allow_ui_discovery: bool = False                # opt-in: read-only browser access to the target (initial snapshots + the agent's live browser tools)
 
 
 # ----------------------------------------------------------------------------- requirements
