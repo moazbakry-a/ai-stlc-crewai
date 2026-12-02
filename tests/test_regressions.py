@@ -148,3 +148,31 @@ def test_unexpected_discovery_output_does_not_crash(settings):
     assert text == "" and "unexpected" in err
     text, err = run_discovery(cfg, settings, command=[sys.executable, "-c", "print('{\"pages\": [{\"url\": \"u\"}]}')"])
     assert "u" in text
+
+
+def test_llm_overload_is_retried_but_quota_and_guardrail_errors_are_not():
+    from stlc.agents.gateway import call_with_retry, friendly_error
+    slept, tries = [], []
+
+    def flaky():
+        tries.append(1)
+        if len(tries) < 3:
+            raise RuntimeError("Task execution failed: 503 UNAVAILABLE. This model is currently experiencing high demand.")
+        return "ok"
+    assert call_with_retry(flaky, sleep=slept.append) == "ok" and len(tries) == 3 and slept == [20, 60]
+
+    for msg in ("429 RESOURCE_EXHAUSTED quota", "Task failed guardrail validation after 1 retries", "401 invalid api key"):
+        tries.clear()
+
+        def bad(m=msg):
+            tries.append(1)
+            raise RuntimeError(m)
+        with pytest.raises(RuntimeError):
+            call_with_retry(bad, sleep=slept.append)
+        assert len(tries) == 1
+
+    def always():
+        raise RuntimeError("503 UNAVAILABLE high demand")
+    with pytest.raises(RuntimeError) as e:
+        call_with_retry(always, sleep=lambda s: None)
+    assert "temporarily overloaded" in friendly_error(e.value, [])

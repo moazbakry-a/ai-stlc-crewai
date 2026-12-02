@@ -117,6 +117,10 @@ def cmd_import(a) -> int:
 
 def cmd_advance(a) -> int:
     orch = _orch()
+    st = orch.state()
+    if st.status.value == "FAILED" and st.failed_from is not None:     # same as the dashboard's Resume button
+        print(f"Resuming the failed step {st.failed_from.value} (last error: {st.last_error[:160]})")
+        orch.resume_after_failure()
     if orch.run_foreground("cli-advance") is None:
         print("Another job is running (for example in the dashboard). Wait until it finishes, then try again.")
         return 2

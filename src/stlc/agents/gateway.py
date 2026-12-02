@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from typing import Callable
 
 from pydantic import BaseModel
@@ -29,6 +30,28 @@ BROWSER_BRIEF = ("AVAILABLE. You have a live, read-only browser session on the a
 SECRET_PLACEHOLDER_FORMAT = "${ENV_VAR_NAME}"
 
 
+TRANSIENT = re.compile(r"\b(503|500|502|504)\b|unavailable|overloaded|high demand|internal error|server error", re.I)
+TRANSIENT_WAITS = (20, 60)          # seconds before the 2nd and 3rd try; only for provider-side overload, never for quota/key/guardrail errors
+
+
+def is_transient(exc: Exception) -> bool:
+    text = f"{type(exc).__name__}: {exc}"
+    return bool(TRANSIENT.search(text)) and not re.search(r"429|quota|rate.?limit|api key|guardrail", text, re.I)
+
+
+def call_with_retry(fn: Callable[[], object], sleep: Callable[[float], None] = time.sleep, on_retry: Callable[[int, Exception], None] | None = None):
+    """Runs fn; when the provider is temporarily overloaded (e.g. Gemini '503 high demand') waits and tries again (bounded)."""
+    for attempt, wait in enumerate((*TRANSIENT_WAITS, None), start=1):
+        try:
+            return fn()
+        except Exception as e:  # noqa: BLE001
+            if wait is None or not is_transient(e):
+                raise
+            if on_retry:
+                on_retry(attempt, e)
+            sleep(wait)
+
+
 def friendly_error(exc: Exception, secrets: list[str]) -> str:
     text = redact(f"{type(exc).__name__}: {exc}", secrets)
     low = text.lower()
@@ -36,6 +59,9 @@ def friendly_error(exc: Exception, secrets: list[str]) -> str:
         return "The LLM provider rejected the request (rate limit or free-tier quota). Wait a few minutes, lower LLM_MAX_RPM, or choose another model, then use Resume."
     if re.search(r"401|403|invalid api key|api key not valid|unauthori[sz]ed|permission", low):
         return "The LLM provider rejected the API key. Check LLM_API_KEY / LLM_PROVIDER / LLM_MODEL in .env."
+    if TRANSIENT.search(low) and "guardrail" not in low:
+        return ("The LLM provider is temporarily overloaded (it answered '" + (re.search(r"\b50\d\b", low) or ["unavailable"])[0] + "' after "
+                f"{len(TRANSIENT_WAITS) + 1} tries). Wait a few minutes and use Resume, or set another LLM_MODEL in .env.")
     if "timeout" in low or "timed out" in low:
         return "The LLM request timed out. Try again or raise LLM_TIMEOUT_SECONDS."
     if "guardrail" in low:
@@ -76,7 +102,9 @@ class CrewAIGateway:
                     guardrail=make_guardrail(check, calls), guardrail_max_retries=1)      # business rework limits are owned by the Flow
         crew = Crew(agents=[agent], tasks=[task], process=Process.sequential, verbose=False, max_rpm=self.settings.llm_max_rpm)
         try:
-            result = crew.kickoff(inputs={"payload": text})
+            result = call_with_retry(lambda: crew.kickoff(inputs={"payload": text}),
+                                     on_retry=lambda n, e: self.store.audit("LLM_RETRY", details={"task": task_name, "attempt": n,
+                                                                                                  "error": redact(str(e), self.settings.secret_values())[:200]}))
         except Exception as e:  # noqa: BLE001  (provider/quota/guardrail errors all become one friendly AgentError)
             raise AgentError(friendly_error(e, self.settings.secret_values())) from e
         model = getattr(result, "pydantic", None)
