@@ -56,6 +56,7 @@ class BrowserSession:
         self.calls = 0
         self.log: list[dict] = []
         self.ready_info: dict = {}
+        self.listener = None            # optional callable(entry) told about every recorded command (live dashboard activity)
 
     # ------------------------------------------------------------------ lifetime
     def start(self) -> "BrowserSession":
@@ -155,8 +156,14 @@ class BrowserSession:
         return obj
 
     def _record(self, cmd: str, args: dict, out: dict, seconds: float = 0.0) -> None:
-        self.log.append({"cmd": cmd, "args": self._clean(args), "url": out.get("url", ""), "error": out.get("error", ""),
-                         "seconds": round(seconds, 2), "saved": out.get("saved", "")})
+        entry = {"cmd": cmd, "args": self._clean(args), "url": out.get("url", ""), "error": out.get("error", ""),
+                 "seconds": round(seconds, 2), "saved": out.get("saved", "")}
+        self.log.append(entry)
+        if self.listener is not None:
+            try:
+                self.listener(entry)
+            except Exception:       # noqa: BLE001 - reporting must never disturb the inspection
+                pass
 
     def _save_log(self) -> None:
         try:

@@ -13,6 +13,7 @@ class AgentError(Exception):
 
 class AgentGateway(Protocol):
     # QA Lead
+    def extract_requirements(self, text: str) -> m.RequirementsExtraction: ...
     def assess_readiness(self, baseline: m.RequirementsBaseline, cfg: m.ProjectConfig, review_number: int,
                          clarification_response: str = "") -> m.RequirementsReadinessReport: ...
     def create_test_plan(self, baseline: m.RequirementsBaseline, readiness: m.RequirementsReadinessReport, cfg: m.ProjectConfig,

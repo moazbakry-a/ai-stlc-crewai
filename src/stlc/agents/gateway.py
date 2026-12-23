@@ -17,6 +17,7 @@ from ..domain.enums import AgentName, CriterionStatus, RepairStatus, ExecutionHe
 from ..services.automation.package import allowed_hosts
 from ..services.automation.merge import merge_function_edits
 from ..services.automation.static_checks import diff_guard, extract_function_map, normalize_testcase_markers, run_static_checks
+from ..services.ingestion.ai_reader import Source, unsupported
 from ..services.redaction import redact
 from ..services.validation import validators as V
 from .definitions import build_agent, configure_crewai_environment
@@ -139,6 +140,30 @@ def repair_problems(request: m.RepairRequest, draft: m.AutomationRepairDraft) ->
     return problems
 
 
+AGENT_KEY = {AgentName.QA_LEAD: "qa_lead", AgentName.TEST_DESIGN: "test_design", AgentName.AUTOMATION_ENGINEER: "automation_engineer",
+             AgentName.EXECUTION: "execution"}
+# How each task appears in the dashboard's live studio: (speech bubble, the input the agent picks up, where it picks it up)
+STAGE = {
+    "assess_requirements_readiness": ("Checking requirements readiness", "REQ", "archive"),
+    "create_test_plan": ("Writing the test plan", "REQ", "archive"),
+    "triage_human_feedback": ("Reading your review comments", "NOTES", "office"),
+    "review_phase_quality": ("Reviewing the draft's quality", "DRAFT", "validation"),
+    "design_test_scenarios_and_cases": ("Designing test cases", "PLAN", "shelf"),
+    "create_automation_package": ("Writing automation scripts", "CASES", "shelf"),
+    "diagnose_and_repair_automation_issue": ("Repairing a failing test", "FAILURE", "lab"),
+    "inspect_and_classify_results": ("Classifying unclear results", "RESULTS", "lab"),
+    "create_test_closure_report": ("Writing the closure report", "RESULTS", "shelf"),
+    "extract_requirements": ("Reading the requirements file", "", "shelf"),
+}
+
+
+def retry_wait_seconds(attempt: int, exc: Exception) -> float | None:
+    """The pause call_with_retry is about to take (for the live activity feed only)."""
+    if is_transient(exc):
+        return TRANSIENT_WAITS[min(attempt - 1, len(TRANSIENT_WAITS) - 1)]
+    return per_minute_wait(exc)
+
+
 class CrewAIGateway:
     def __init__(self, settings: Settings, store: Store):
         self.settings, self.store, self._llm, self._tools = settings, store, None, None
@@ -156,9 +181,7 @@ class CrewAIGateway:
             self._llm = build_llm(self.settings)
         if self._tools is None:
             self._tools = build_tools(self.store, self.settings, lambda: self._hosts)
-        key = {AgentName.QA_LEAD: "qa_lead", AgentName.TEST_DESIGN: "test_design", AgentName.AUTOMATION_ENGINEER: "automation_engineer",
-               AgentName.EXECUTION: "execution"}[name]
-        return build_agent(name, self._llm, self.settings, self._tools.get(key, []) + list(extra_tools or []))
+        return build_agent(name, self._llm, self.settings, self._tools.get(AGENT_KEY[name], []) + list(extra_tools or []))
 
     def _run(self, task_name: str, payload: dict, check: Callable[[BaseModel], list[str]], extra_tools: list | None = None,
              calls: dict | None = None) -> BaseModel:
@@ -168,20 +191,39 @@ class CrewAIGateway:
         if len(text) > MAX_PAYLOAD_CHARS:
             raise AgentError(f"The input for '{task_name}' is too large for the configured model context ({len(text)} characters).")
         agent = self._agent(spec.agent, extra_tools)
+        secrets = self.settings.secret_values()
+        who = AGENT_KEY[spec.agent]
+        label, item, source = STAGE.get(task_name, (task_name.replace("_", " ").capitalize(), "", ""))
+        if payload.get("test_case_id"):
+            label = f"{label} ({payload['test_case_id']})"
+        self.store.activity("AGENT_START", who, label, task=task_name, item=item, source=source)
+
+        def sent_back(problems: list[str]) -> None:
+            self.store.activity("AGENT_SENT_BACK", who, "Draft sent back: " + redact(problems[0], secrets)[:150], task=task_name,
+                                problems=len(problems))
+
+        def retrying(n: int, e: Exception) -> None:
+            self.store.audit("LLM_RETRY", details={"task": task_name, "attempt": n, "error": redact(str(e), secrets)[:200]})
+            wait = retry_wait_seconds(n, e)
+            self.store.activity("AGENT_RETRY_WAIT", who, "Waiting for the AI model (busy or rate-limited)", task=task_name, attempt=n,
+                                seconds=round(wait or 0))
+
         task = Task(description=spec.description, expected_output=spec.expected_output, agent=agent, output_pydantic=spec.output,
-                    guardrail=make_guardrail(check, calls), guardrail_max_retries=1)      # business rework limits are owned by the Flow
+                    guardrail=make_guardrail(check, calls, sent_back), guardrail_max_retries=1)      # business rework limits are owned by the Flow
         crew = Crew(agents=[agent], tasks=[task], process=Process.sequential, verbose=False, max_rpm=self.settings.llm_max_rpm)
         try:
-            result = call_with_retry(lambda: crew.kickoff(inputs={"payload": text}),
-                                     on_retry=lambda n, e: self.store.audit("LLM_RETRY", details={"task": task_name, "attempt": n,
-                                                                                                  "error": redact(str(e), self.settings.secret_values())[:200]}))
+            result = call_with_retry(lambda: crew.kickoff(inputs={"payload": text}), on_retry=retrying)
         except Exception as e:  # noqa: BLE001  (provider/quota/guardrail errors all become one friendly AgentError)
-            raise AgentError(friendly_error(e, self.settings.secret_values())) from e
+            msg = friendly_error(e, secrets)
+            self.store.activity("AGENT_FAILED", who, msg[:200], task=task_name)
+            raise AgentError(msg) from e
         model = getattr(result, "pydantic", None)
         if model is None and getattr(result, "tasks_output", None):
             model = result.tasks_output[-1].pydantic
         if model is None:
+            self.store.activity("AGENT_FAILED", who, "The answer did not match the required format.", task=task_name)
             raise AgentError(f"'{task_name}' returned output that does not match the required schema.")
+        self.store.activity("AGENT_DONE", who, f"Done: {label[0].lower()}{label[1:]}", task=task_name)
         return model
 
     @staticmethod
@@ -193,6 +235,18 @@ class CrewAIGateway:
         return cfg.model_dump(mode="json", exclude_none=True)       # ProjectConfig holds env-var NAMES, never values
 
     # ---------------------------------------------------------------- QA Lead
+    def extract_requirements(self, text):
+        source, calls = Source(text), {"n": 0}
+
+        def check(e: m.RequirementsExtraction) -> list[str]:
+            if calls["n"] > 1:
+                return []                               # the one retry is used: the caller removes what is not in the document
+            if not e.requirements:
+                return ["No requirement was returned. If the document describes any wanted behaviour, return it."]
+            wrong = unsupported(e, source)
+            return [f"Not in the document (copy its wording, or leave it out): {a}" for a in wrong[:10]]
+        return self._run("extract_requirements", {"text": text}, check, calls=calls)
+
     def assess_readiness(self, baseline, cfg, review_number, clarification_response=""):
         def check(r: m.RequirementsReadinessReport) -> list[str]:
             r = r.model_copy(update={"baseline_id": baseline.artifact_id, "baseline_version": baseline.version})

@@ -48,7 +48,7 @@ def run_discovery(cfg: m.ProjectConfig, settings: Settings, command: list[str] |
     try:
         proc = subprocess.run(command or [sys.executable, WORKER],
                               input=json.dumps({"base_url": cfg.web_base_url, "hosts": target_hosts(cfg), "max_pages": 6}),
-                              capture_output=True, text=True, timeout=timeout, env=env, shell=False)
+                              capture_output=True, text=True, timeout=timeout, env=env, shell=False, check=False)
         data = json.loads((proc.stdout.strip().splitlines() or ["{}"])[-1])
     except subprocess.TimeoutExpired:
         return "", "UI discovery timed out."

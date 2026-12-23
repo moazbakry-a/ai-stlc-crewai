@@ -11,18 +11,21 @@ from ...domain.enums import ExecutionHealth as H, TestOutcome as O
 
 ENV = [r"net::ERR_", r"ERR_CONNECTION", r"ERR_NAME_NOT_RESOLVED", r"httpx\.Connect(Error|Timeout)", r"ConnectionRefused", r"Connection refused",
        r"getaddrinfo failed", r"Name or service not known", r"Executable doesn't exist", r"playwright install", r"missing dependencies to run browsers",
-       r"BrowserType\.launch", r"ECONNREFUSED", r"Page\.goto: Timeout", r"Max retries exceeded", r"Temporary failure in name resolution"]
+       r"BrowserType\.launch", r"ECONNREFUSED", r"Page\.goto: Timeout", r"Max retries exceeded", r"Temporary failure in name resolution",
+       # a package the RUNNER needs is not installed: setup problem, not test code (checked before SCRIPT's ModuleNotFoundError)
+       r"No module named '(?:pytest_playwright|playwright|pytest|httpx|_pytest|greenlet)(?:\.[\w.]+)?'"]
 DATA = [r"STLC_MISSING_ENV", r"STLC_LOGIN_FAILED", r"STLC_LOGIN_FORM_NOT_FOUND", r"KeyError: ['\"]STLC_"]
 SCRIPT = [r"SyntaxError", r"IndentationError", r"\bImportError\b", r"ModuleNotFoundError", r"\bNameError\b", r"UnboundLocalError",
           r"fixture '[^']+' not found", r"strict mode violation", r"has no attribute", r"unexpected keyword argument", r"required positional argument",
           r"object is not callable", r"ERROR collecting", r"Locator\.(click|fill|check|uncheck|select_option|hover|press|type|dblclick|focus|text_content|inner_text|input_value|set_input_files)[^\n]*Timeout",
-          r"Page\.(click|fill|check|select_option|hover|press|type|wait_for_selector)[^\n]*Timeout", r"Element is not (visible|enabled|stable)"]
+          r"Page\.(click|fill|check|select_option|hover|press|type|wait_for_selector)[^\n]*Timeout", r"Element is not (visible|enabled|stable)", r"(?:Element is )?not attached to the DOM"]
 ASSERT_TYPES = ("AssertionError",)
 ASSERT_LIKE = [r"httpx\.HTTPStatusError", r"Client error '\d{3}", r"Server error '\d{3}"]
 AMBIGUOUS = [r"\bKeyError\b", r"\bIndexError\b", r"JSONDecodeError", r"\bTypeError\b", r"\bValueError\b"]
 AUTH_REJECTED = re.compile(r"assert\s+(40[13])\s*==\s*(\d{3})|Client error '(40[13])")
 WRONG_TARGET = re.compile(r"assert\s+(404|405)\s*==\s*(20\d)")
-TIMING = [r"Timeout", r"waiting for", r"not visible", r"detached"]
+GUARD = re.compile(r"STLC_GUARD_BLOCKED: ([^\n]*)")
+TIMING = [r"Timeout", r"waiting for", r"not visible", r"detached", r"not attached"]
 
 
 @dataclass
@@ -57,6 +60,9 @@ def classify(outcome: str, err_type: str, message: str, trace: str) -> Classific
     if outcome == "skipped":
         return Classification(O.SKIPPED, H.OK, summarize(message, trace) or "skipped")
     summ = summarize(message, trace)
+    if (guard := GUARD.search(text)):                         # before ENV: httpx reports a refused connection as a connect error
+        return Classification(O.BLOCKED, H.AUTOMATION_SCRIPT_ERROR, f"Stopped by the safety guard: {guard.group(1).strip()[:220]}", eligible_for_repair=True,
+                              root_cause_hint="STLC_GUARD_BLOCKED", confidence="HIGH")
     if (hit := _any(DATA, text)):
         return Classification(O.BLOCKED, H.TEST_DATA_ERROR, f"Missing/invalid test data or configuration: {hit}", root_cause_hint=hit, confidence="HIGH")
     if (hit := _any(ENV, text)):
@@ -93,6 +99,9 @@ def classify_collection_failure(stdout: str, stderr: str, exit_code: int | None,
     text = stdout + "\n" + stderr
     if timed_out:
         return Classification(O.BLOCKED, H.UNKNOWN_EXECUTION_ERROR, "The run exceeded the runner timeout.")
+    if (guard := GUARD.search(text)):
+        return Classification(O.BLOCKED, H.AUTOMATION_SCRIPT_ERROR, f"Stopped by the safety guard: {guard.group(1).strip()[:220]}", eligible_for_repair=True,
+                              root_cause_hint="STLC_GUARD_BLOCKED", confidence="HIGH")
     if (hit := _any(ENV, text)):
         return Classification(O.BLOCKED, H.ENVIRONMENT_ERROR, f"Environment problem: {hit}", root_cause_hint=hit)
     if (hit := _any(SCRIPT, text)):

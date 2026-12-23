@@ -1,0 +1,1017 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>STLC studio</title>
+<style>
+:root{--ink:#0F172A;--muted:#64748B;--card:rgba(255,255,255,.88);--line:rgba(15,23,42,.10);--accent:#4F46E5;--ok:#059669;--warn:#B45309;--bad:#DC2626;--chip:rgba(255,255,255,.75)}
+body.dark{--ink:#E2E8F0;--muted:#94A3B8;--card:rgba(15,23,42,.82);--line:rgba(226,232,240,.14);--accent:#A5B4FC;--ok:#34D399;--warn:#FBBF24;--bad:#F87171;--chip:rgba(15,23,42,.65)}
+html,body{margin:0;padding:0;background:transparent;font-family:"Source Sans Pro","Source Sans 3",Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);-webkit-font-smoothing:antialiased}
+#stage{position:relative;width:100%;border-radius:18px;overflow:hidden;border:1px solid var(--line);box-shadow:0 10px 30px rgba(15,23,42,.08)}
+canvas{display:block;width:100%;height:auto;cursor:default}
+.hud{position:absolute;pointer-events:none;font-size:13px;line-height:1.35}
+.hud *{pointer-events:auto}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:8px 12px;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);box-shadow:0 4px 14px rgba(15,23,42,.08)}
+#tl{top:14px;left:14px;display:flex;flex-direction:column;gap:8px;max-width:30%}
+.brand{display:flex;align-items:center;gap:9px}
+.logo{width:30px;height:30px;border-radius:9px;background:linear-gradient(135deg,#4F46E5,#7C3AED);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:12px;letter-spacing:.02em}
+.brand b{display:block;font-size:14px;letter-spacing:.06em}
+.brand span{display:block;font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:220px}
+.pill{display:inline-flex;align-items:center;gap:7px;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid var(--line);background:var(--chip);width:max-content}
+.pill i{width:8px;height:8px;border-radius:50%;background:currentColor;display:inline-block}
+.pill.live{color:var(--ok)}.pill.live i{animation:pulse 1.2s ease-in-out infinite}
+.pill.wait{color:var(--warn)}.pill.wait i{animation:pulse 1.6s ease-in-out infinite}
+.pill.bad{color:var(--bad)}.pill.done{color:var(--ok)}.pill.idle{color:var(--muted)}
+@keyframes pulse{50%{opacity:.25}}
+#tr{top:14px;right:14px;display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;max-width:36%}
+.kpi{background:var(--chip);border:1px solid var(--line);border-radius:10px;padding:5px 10px;min-width:58px;text-align:right;backdrop-filter:blur(6px)}
+.kpi span{display:block;font-size:11px;color:var(--muted)}
+.kpi b{font-size:17px;font-weight:600;font-variant-numeric:tabular-nums}
+.kpi.bad b{color:var(--bad)}
+#bl{left:14px;bottom:14px;max-width:min(34%,380px)}
+#bl .card{padding:11px 14px}
+#bl small{display:block;font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--accent);margin-bottom:3px}
+#bl .card.turn small{color:var(--warn)}#bl .card.bad small{color:var(--bad)}
+#bl p{margin:0 0 2px 0;font-size:14px}
+.btn{margin-top:8px;display:inline-flex;align-items:center;gap:6px;border:0;border-radius:9px;padding:7px 13px;font:600 13px inherit;font-family:inherit;color:#fff;background:var(--accent);cursor:pointer}
+body.dark .btn{color:#0F172A}
+.btn:hover{filter:brightness(1.08)}.btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#br{right:14px;bottom:14px;width:min(34%,400px)}
+#br .head{display:flex;align-items:center;gap:6px;margin-bottom:4px}
+#br .head b{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);flex:1}
+.mini{border:1px solid var(--line);background:var(--chip);color:var(--ink);border-radius:8px;padding:2px 8px;font:600 11px inherit;font-family:inherit;cursor:pointer}
+.mini[aria-pressed=true]{background:var(--accent);color:#fff;border-color:transparent}
+#feed{list-style:none;margin:0;padding:0}
+#feed li{display:flex;gap:7px;align-items:baseline;font-size:12px;padding:2px 0;color:var(--muted);white-space:nowrap;overflow:hidden}
+#feed li:first-child{color:var(--ink)}
+#feed li i{width:8px;height:8px;border-radius:50%;flex:none;transform:translateY(1px)}
+#feed li time{font-variant-numeric:tabular-nums;flex:none;opacity:.8}
+#feed li span{overflow:hidden;text-overflow:ellipsis}
+#tip{position:absolute;pointer-events:none;opacity:0;transition:opacity .12s;max-width:260px;z-index:5}
+#tip b{display:block;font-size:13px}#tip span{display:block;font-size:12px;color:var(--muted)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+#banner{position:absolute;left:50%;top:14px;transform:translateX(-50%);font-size:12px;font-weight:600;display:none}
+@media (max-width:860px){
+  #stage{display:flex;flex-direction:column}
+  .hud{position:static;max-width:none!important;width:auto!important;margin:8px}
+  #tl{order:-2}#tr{order:-1;justify-content:flex-start}
+}
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="cv" role="img" aria-label="Live studio of the AI testing crew"></canvas>
+  <div class="hud" id="tl">
+    <div class="brand"><div class="logo">AI</div><div><b>STLC STUDIO</b><span id="sess">Live crew</span></div></div>
+    <div class="pill idle" id="pill"><i></i><span>Idle</span></div>
+  </div>
+  <div class="hud" id="tr"></div>
+  <div class="hud card" id="banner"></div>
+  <div class="hud" id="bl"></div>
+  <div class="hud card" id="br">
+    <div class="head"><b>Live activity</b>
+      <button class="mini" id="replay" title="Replay this session's recorded events">Replay</button>
+      <button class="mini" id="speed" title="Playback speed">1×</button></div>
+    <ul id="feed"></ul>
+  </div>
+  <div class="hud card" id="tip"></div>
+</div>
+<div class="sr" aria-live="polite" id="live"></div>
+<script>
+'use strict';
+// =============================================================================================== Streamlit bridge
+const ST = {
+  send(type, data) { window.parent.postMessage(Object.assign({isStreamlitMessage: true, type}, data || {}), '*'); },
+  ready() { this.send('streamlit:componentReady', {apiVersion: 1}); },
+  height(h) { h = Math.ceil(h); if (h !== this._h) { this._h = h; this.send('streamlit:setFrameHeight', {height: h}); } },
+  value(v) { this.send('streamlit:setComponentValue', {value: v, dataType: 'json'}); },
+};
+window.addEventListener('message', ev => { const d = ev.data || {}; if (d.type === 'streamlit:render') onRender(d.args || {}, d.theme || null); });
+
+// =============================================================================================== world geometry
+const W = 1200, H = 680, OX = 515, OY = 194, HX = 34, HY = 17, WALL = 176, GX = 16, GY = 11;
+const iso = (gx, gy, z = 0) => [OX + (gx - gy) * HX, OY + (gx + gy) * HY - z];
+const AG = ['qa_lead', 'test_design', 'automation_engineer', 'execution'];
+const COLOR = {qa_lead: '#6366F1', test_design: '#EC4899', automation_engineer: '#14B8A6', execution: '#F97316', reviewer: '#F59E0B',
+               validation: '#EF4444', lab: '#0EA5E9', system: '#64748B'};
+const PLATE = {qa_lead: 'QA LEAD', test_design: 'TEST DESIGNER', automation_engineer: 'AUTOMATION', execution: 'EXECUTION'};
+const BOARD = ['REQS', 'PLAN', 'DESIGN', 'SCRIPTS', 'RUN', 'REPORT'];
+const DESK_X = {qa_lead: 3.5, test_design: 6.5, automation_engineer: 9.5, execution: 12.5};
+const DOC_COL = {REQ: '#3B82F6', READINESS: '#0EA5E9', PLAN: '#6366F1', CASES: '#EC4899', SCRIPTS: '#14B8A6', FIX: '#22C55E',
+                 RESULTS: '#F97316', VERDICTS: '#F97316', REPORT: '#8B5CF6', FAILURE: '#EF4444', QUESTIONS: '#F59E0B', NOTES: '#F59E0B',
+                 ANSWERS: '#F59E0B', DRAFT: '#64748B', REVIEW: '#6366F1'};
+const OUTPUT = {assess_requirements_readiness: 'READINESS', create_test_plan: 'PLAN', triage_human_feedback: 'NOTES',
+                review_phase_quality: 'REVIEW', design_test_scenarios_and_cases: 'CASES', create_automation_package: 'SCRIPTS',
+                diagnose_and_repair_automation_issue: 'FIX', inspect_and_classify_results: 'VERDICTS', create_test_closure_report: 'REPORT'};
+const GATE_OWNER = {PHASE_1: 'qa_lead', PHASE_2: 'test_design', PHASE_3_PRE_EXEC: 'automation_engineer', PHASE_3: 'execution', PHASE_4: 'qa_lead'};
+const GATE_DOC = {BASELINE: 'REQ', PHASE_1: 'PLAN', PHASE_2: 'CASES', PHASE_3_PRE_EXEC: 'SCRIPTS', PHASE_3: 'RESULTS', PHASE_4: 'REPORT'};
+const GATE_PHASE = {BASELINE: 0, PHASE_1: 1, PHASE_2: 2, PHASE_3_PRE_EXEC: 3, PHASE_3: 4, PHASE_4: 5};
+
+// walking graph (grid coordinates). Every route follows these lanes so nobody walks through furniture.
+const N = {
+  a0: [1.25, 5.4], a1: [2.0, 5.4], a2: [4.3, 5.4], a3: [5.0, 5.4], a4: [6.0, 5.4], a5: [8.0, 5.4], a6: [11.0, 5.4], a7: [13.1, 5.4], a8: [14.6, 5.4],
+  b1: [2.0, 2.35], b2: [5.0, 2.35], b3: [8.0, 2.35], b4: [11.0, 2.35],
+  seat_qa_lead: [3.5, 2.3], seat_test_design: [6.5, 2.3], seat_automation_engineer: [9.5, 2.3], seat_execution: [12.5, 2.3],
+  arch: [1.35, 1.6], coffee: [1.3, 4.75],
+  v0: [6.0, 9.15], val: [7.75, 9.15],
+  od: [4.35, 6.3], oi: [4.35, 7.25], visit: [4.45, 8.25], osh: [1.9, 7.25], shelf: [1.05, 8.1], rv: [2.45, 8.35],
+  ld: [13.1, 6.3], li: [13.1, 7.2], lab: [13.85, 7.85],
+};
+const E = [['a0','a1'],['a1','a2'],['a2','a3'],['a3','a4'],['a4','a5'],['a5','a6'],['a6','a7'],['a7','a8'],['a0','coffee'],['a0','arch'],
+  ['arch','b1'],['b1','seat_qa_lead'],['b1','a1'],['seat_qa_lead','b2'],['b2','seat_test_design'],['b2','a3'],['seat_test_design','b3'],
+  ['b3','seat_automation_engineer'],['b3','a5'],['seat_automation_engineer','b4'],['b4','seat_execution'],['b4','a6'],
+  ['a4','v0'],['v0','val'],['a2','od'],['od','oi'],['oi','visit'],['oi','osh'],['osh','shelf'],['a7','ld'],['ld','li'],['li','lab']];
+const ADJ = {}; for (const k in N) ADJ[k] = [];
+for (const [a, b] of E) { const d = Math.hypot(N[a][0] - N[b][0], N[a][1] - N[b][1]); ADJ[a].push([b, d]); ADJ[b].push([a, d]); }
+function route(from, to) {
+  let start = null, best = 1e9;
+  for (const k in N) { const d = Math.hypot(N[k][0] - from[0], N[k][1] - from[1]); if (d < best) { best = d; start = k; } }
+  const dist = {}, prev = {}, todo = new Set(Object.keys(N)); for (const k in N) dist[k] = 1e9; dist[start] = 0;
+  while (todo.size) {
+    let u = null; for (const k of todo) if (u === null || dist[k] < dist[u]) u = k;
+    todo.delete(u); if (u === to) break;
+    for (const [v, w] of ADJ[u]) if (dist[u] + w < dist[v]) { dist[v] = dist[u] + w; prev[v] = u; }
+  }
+  const path = []; let c = to; while (c) { path.unshift(N[c]); if (c === start) break; c = prev[c]; }
+  return best < 0.05 ? path.slice(1) : path;
+}
+const SPOT_OFFSET = {qa_lead: [-0.3, 0.05], test_design: [0.3, -0.05], automation_engineer: [0, 0.3], execution: [0.35, 0.35]};
+
+// =============================================================================================== canvas + theme
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+let DPR = 1, SC = 1, P = null, dark = false;
+const PAL = {
+  light: {bg: ['#EEF2FF', '#F8FAFC'], floor: '#F3F0EB', floor2: '#ECE8E1', line: 'rgba(15,23,42,.045)', wallL: '#E3E6F2', wallR: '#ECEEF7', wallTop: '#C9CEE2',
+    base: '#CDD3E4', office: '#EBDAC4', office2: '#E3CFB6', lab: '#E1EBF4', labLine: 'rgba(14,165,233,.20)', rug: 'rgba(239,68,68,.07)',
+    wood: ['#E8CFAD', '#CFAE86', '#B89571'], metal: ['#EEF2F7', '#D2DAE5', '#AEB9C8'], dk: ['#64748B', '#475569', '#334155'],
+    glass: 'rgba(191,219,254,.22)', glassEdge: 'rgba(100,116,139,.55)', text: '#0F172A', muted: '#64748B', sky: ['#93C5FD', '#E0F2FE'],
+    shadow: 'rgba(15,23,42,.14)', screen: '#0F172A', head: '#F1F5F9', head2: '#CBD5E1', visor: '#0F172A', leg: '#475569', plant: ['#22C55E', '#16A34A'], pot: '#E2E8F0'},
+  dark: {bg: ['#0A0F1F', '#111827'], floor: '#1C2230', floor2: '#191F2C', line: 'rgba(226,232,240,.04)', wallL: '#20273A', wallR: '#262E44', wallTop: '#3A4460',
+    base: '#141A28', office: '#2D251F', office2: '#28211B', lab: '#0D1828', labLine: 'rgba(56,189,248,.25)', rug: 'rgba(239,68,68,.06)',
+    wood: ['#6E5743', '#594533', '#4A3929'], metal: ['#4B5563', '#374151', '#1F2937'], dk: ['#334155', '#1E293B', '#0F172A'],
+    glass: 'rgba(56,189,248,.08)', glassEdge: 'rgba(148,163,184,.40)', text: '#E2E8F0', muted: '#94A3B8', sky: ['#0B1437', '#1E1B4B'],
+    shadow: 'rgba(0,0,0,.35)', screen: '#020617', head: '#CBD5E1', head2: '#94A3B8', visor: '#020617', leg: '#1E293B', plant: ['#15803D', '#166534'], pot: '#334155'},
+};
+function setTheme(isDark) { dark = !!isDark; P = dark ? PAL.dark : PAL.light; document.body.classList.toggle('dark', dark); }
+setTheme(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+const REDUCED = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+function resize() {
+  const w = cv.parentElement.clientWidth || W;
+  DPR = Math.min(2, window.devicePixelRatio || 1);
+  cv.width = Math.round(w * DPR); cv.height = Math.round(w * H / W * DPR);
+  SC = cv.width / W;
+  ST.height(document.documentElement.scrollHeight);
+}
+window.addEventListener('resize', resize);
+
+// ----------------------------------------------------------------------------------------------- drawing helpers
+function poly(pts, fill, stroke) {
+  ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]); for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]); ctx.closePath();
+  if (fill) { ctx.fillStyle = fill; ctx.fill(); } if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 1; ctx.stroke(); }
+}
+function box(gx, gy, w, d, h, z0, c, edge) {     // c = [top, +gy face, +gx face]
+  const t = [iso(gx, gy, z0 + h), iso(gx + w, gy, z0 + h), iso(gx + w, gy + d, z0 + h), iso(gx, gy + d, z0 + h)];
+  poly([iso(gx, gy + d, z0 + h), iso(gx + w, gy + d, z0 + h), iso(gx + w, gy + d, z0), iso(gx, gy + d, z0)], c[1], edge);
+  poly([iso(gx + w, gy, z0 + h), iso(gx + w, gy + d, z0 + h), iso(gx + w, gy + d, z0), iso(gx + w, gy, z0)], c[2], edge);
+  poly(t, c[0], edge);
+}
+function plane(kind, gx, gy, z, fn) {               // draw on a vertical plane: 'gy' runs along +gx, 'gx' runs along -gy
+  const [x, y] = iso(gx, gy, z); ctx.save(); ctx.transform(1, kind === 'gy' ? 0.5 : -0.5, 0, 1, x, y); fn(); ctx.restore();
+}
+function rr(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x, y, w, h, r) : ctx.rect(x, y, w, h); }
+function glow(color, blur) { if (dark) { ctx.shadowColor = color; ctx.shadowBlur = blur; } }
+function noGlow() { ctx.shadowBlur = 0; ctx.shadowColor = 'transparent'; }
+function shade(hex, amt) {
+  const n = parseInt(hex.slice(1), 16); let r = n >> 16, g = (n >> 8) & 255, b = n & 255;
+  const f = amt < 0 ? 0 : 255, p = Math.abs(amt); r = Math.round((f - r) * p + r); g = Math.round((f - g) * p + g); b = Math.round((f - b) * p + b);
+  return '#' + ((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1);
+}
+function alpha(hex, a) { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; }
+function text(s, x, y, size, color, weight = 600, align = 'center') {
+  ctx.font = `${weight} ${size}px "Source Sans Pro",Inter,system-ui,sans-serif`; ctx.fillStyle = color; ctx.textAlign = align; ctx.textBaseline = 'middle';
+  ctx.fillText(s, x, y);
+}
+function fit(s, max, size, weight = 600) {
+  ctx.font = `${weight} ${size}px "Source Sans Pro",Inter,system-ui,sans-serif`;
+  if (ctx.measureText(s).width <= max) return s;
+  while (s.length > 1 && ctx.measureText(s + '…').width > max) s = s.slice(0, -1);
+  return s + '…';
+}
+const tri = c => [shade(c, 0.12), shade(c, -0.05), shade(c, -0.2)];
+
+// =============================================================================================== time + tasks
+let T = 0, SPEED = 1, AUTO = 1;
+const timers = [];
+const rate = () => (REDUCED ? 6 : 1) * SPEED * AUTO;
+function sleep(sec) { return new Promise(r => timers.push({left: sec, r})); }
+
+// =============================================================================================== characters
+class Bot {
+  constructor(id) {
+    this.id = id; this.color = COLOR[id]; const s = N['seat_' + id]; this.x = s[0]; this.y = s[1];
+    this.face = 1; this.ph = 0; this.path = []; this.done = null; this.mode = 'idle'; this.mood = 'neutral';
+    this.doc = null; this._say = ''; this.sayUntil = 0; this.tone = ''; this.bub = 0; this.hop = 0; this.hopV = 0; this.arms = 'down';
+    this.blink = Math.random() * 4; this.lookT = Math.random() * 5; this.look = 0; this.at = 'seat'; this.react = 0;
+  }
+  spot(name) { const p = name === 'seat' ? N['seat_' + this.id] : N[name]; const o = ['visit', 'lab', 'val', 'coffee', 'shelf', 'arch'].includes(name) ? SPOT_OFFSET[this.id] : [0, 0];
+    return [p[0] + o[0] * 0.6, p[1] + o[1] * 0.6]; }
+  goto(name) {
+    const target = this.spot(name); this.at = name;
+    if (this.done) { const d = this.done; this.done = null; d(); }
+    if (Math.hypot(target[0] - this.x, target[1] - this.y) < 0.05) return Promise.resolve();
+    const node = name === 'seat' ? 'seat_' + this.id : name;
+    this.path = route([this.x, this.y], node).concat([target]);
+    if (REDUCED) { this.x = target[0]; this.y = target[1]; this.path = []; return Promise.resolve(); }
+    return new Promise(r => { this.done = r; });
+  }
+  jump(n = 1) { if (!REDUCED) { this.hopV = 150; this.hops = n - 1; } }
+  update(dt) {
+    if (this.path.length) {
+      const [tx, ty] = this.path[0], dx = tx - this.x, dy = ty - this.y, d = Math.hypot(dx, dy), step = 3.3 * dt;
+      const sx = (dx - dy); if (Math.abs(sx) > 0.02) this.face = sx < 0 ? -1 : 1;
+      if (d <= step) { this.x = tx; this.y = ty; this.path.shift(); } else { this.x += dx / d * step; this.y += dy / d * step; }
+      this.ph += dt * 14;
+      if (!this.path.length && this.done) { const r = this.done; this.done = null; this.ph = 0; r(); }
+    }
+    if (this.hopV || this.hop > 0) { this.hop += this.hopV * dt; this.hopV -= 600 * dt;
+      if (this.hop <= 0) { this.hop = 0; this.hopV = this.hops > 0 ? 150 : 0; this.hops = Math.max(0, (this.hops || 0) - 1); } }
+    this.blink -= dt; if (this.blink < -0.12) this.blink = 2.5 + Math.random() * 3.5;
+    this.lookT -= dt; if (this.lookT < 0) { this.lookT = 2 + Math.random() * 4; this.look = this.mode === 'await' ? -1 : [-1, 0, 0, 1][Math.floor(Math.random() * 4)]; }
+    if (this.sayUntil && T > this.sayUntil) { this._say = ''; this.sayUntil = 0; }
+    this.bub += ((this.say ? 1 : 0) - this.bub) * Math.min(1, dt * 8);
+    this.react = Math.max(0, this.react - dt);
+  }
+  get walking() { return this.path.length > 0; }
+  get say() { return this._say; }
+  set say(v) { this._say = v || ''; this.sayUntil = 0; }       // any new line is sticky until a story ends (see pump)
+  key() { return this.x + this.y + 0.02; }
+  base() { return iso(this.x, this.y, 0); }
+  draw() {
+    const [x0, y0] = this.base(), y = y0 - this.hop, f = this.face, t = T;
+    const working = this.mode === 'work' && !this.walking && this.at === 'seat';
+    const bob = this.walking ? Math.abs(Math.sin(this.ph)) * 2 : working ? Math.sin(t * 9) * 0.8 : Math.sin(t * 2 + this.x) * 0.6;
+    ctx.fillStyle = P.shadow; ctx.beginPath(); ctx.ellipse(x0, y0, 13 - this.hop * 0.08, 5.5, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.save(); ctx.translate(x0, y - bob); ctx.scale(1.12, 1.12);
+    // legs
+    const sw = this.walking ? Math.sin(this.ph) * 0.55 : 0;
+    ctx.fillStyle = P.leg;
+    for (const [lx, a] of [[-5, sw], [5, -sw]]) { ctx.save(); ctx.translate(lx, -11); ctx.rotate(a); rr(-2.6, 0, 5.2, 11, 2.4); ctx.fill(); ctx.restore(); }
+    // body
+    const g = ctx.createLinearGradient(0, -36, 0, -8); g.addColorStop(0, shade(this.color, 0.18)); g.addColorStop(1, shade(this.color, -0.18));
+    ctx.fillStyle = g; rr(-12, -36, 24, 27, 9); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,.22)'; rr(-7.5, -30, 15, 12, 4); ctx.fill();
+    const light = this.statusColor();
+    glow(light, 8); ctx.fillStyle = light; ctx.beginPath(); ctx.arc(0, -24, 2.6, 0, Math.PI * 2); ctx.fill(); noGlow();
+    this.drawAccessoryBody();
+    // arms
+    ctx.strokeStyle = shade(this.color, -0.25); ctx.lineWidth = 4.5; ctx.lineCap = 'round';
+    const arm = (sx, ex, ey) => { ctx.beginPath(); ctx.moveTo(sx, -31); ctx.quadraticCurveTo(sx + (ex - sx) * 0.6, -26, ex, ey); ctx.stroke(); };
+    if (this.arms === 'up' || this.hop > 4) { arm(-11, -19, -48); arm(11, 19, -48); }
+    else if (this.doc) { arm(-11, -6, -25); arm(11, 6, -25); }
+    else if (working) { const j = Math.sin(t * 22) * 2; arm(-11, -8, -19 + j); arm(11, 8, -19 - j); }
+    else if (this.mode === 'coffee' && !this.walking) { arm(-11, -15, -15); arm(11, 7, -40 + Math.sin(t * 1.5) * 2); }
+    else { const s2 = this.walking ? Math.sin(this.ph) * 4 : 0; arm(-11, -15 + s2, -15); arm(11, 15 - s2, -15); }
+    // head
+    ctx.save(); ctx.translate(0, this.mood === 'sad' ? 2 : 0); ctx.rotate(this.mood === 'sad' ? -0.08 * f : 0);
+    const hg = ctx.createLinearGradient(0, -62, 0, -38); hg.addColorStop(0, P.head); hg.addColorStop(1, P.head2);
+    ctx.fillStyle = hg; rr(-15, -62, 30, 24, 9); ctx.fill();
+    ctx.fillStyle = P.visor; rr(-12, -58.5, 24, 16, 6); ctx.fill();
+    this.drawEyes(f);
+    // antenna
+    ctx.strokeStyle = P.head2; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(0, -62); ctx.lineTo(0, -69); ctx.stroke();
+    const pulse = ['work', 'await', 'failed', 'coffee'].includes(this.mode) ? 0.55 + 0.45 * Math.sin(t * (this.mode === 'failed' ? 10 : 4)) : 1;
+    glow(light, 12); ctx.fillStyle = alpha(light, pulse); ctx.beginPath(); ctx.arc(0, -71.5, 3.4, 0, Math.PI * 2); ctx.fill(); noGlow();
+    this.drawAccessoryHead(f);
+    ctx.restore();
+    if (this.doc) drawDoc(0, -24, this.doc, 1);
+    if (this.mode === 'coffee' && !this.walking) { ctx.fillStyle = '#F8FAFC'; rr(5, -46 + Math.sin(t * 1.5) * 2, 7, 8, 2); ctx.fill(); }
+    ctx.restore();
+  }
+  statusColor() {
+    return {work: '#22C55E', await: '#F59E0B', ready: '#F59E0B', coffee: '#F59E0B', validate: '#38BDF8', lab: '#38BDF8', blocked: '#EF4444',
+            failed: '#EF4444', done: '#22C55E'}[this.mode] || (dark ? '#64748B' : '#94A3B8');
+  }
+  drawEyes(f) {
+    const c = this.mood === 'sad' ? '#93C5FD' : this.mood === 'happy' || this.hop > 2 ? '#86EFAC' : alpha(shade(this.color, 0.45), 1);
+    ctx.strokeStyle = c; ctx.fillStyle = c; ctx.lineWidth = 2.2; ctx.lineCap = 'round'; glow(c, 6);
+    const lx = this.walking ? f * 2 : this.look * 2.5, ey = -50.5;
+    if (this.mood === 'happy' || this.hop > 2 || this.arms === 'up') {
+      for (const ex of [-5, 5]) { ctx.beginPath(); ctx.arc(ex + lx, ey + 1.5, 3, Math.PI * 1.1, Math.PI * 1.9); ctx.stroke(); }
+    } else if (this.mood === 'sad') {
+      ctx.beginPath(); ctx.moveTo(-8 + lx, ey - 1); ctx.lineTo(-3 + lx, ey + 1); ctx.moveTo(3 + lx, ey + 1); ctx.lineTo(8 + lx, ey - 1); ctx.stroke();
+    } else if (this.blink < 0) {
+      ctx.beginPath(); ctx.moveTo(-7 + lx, ey); ctx.lineTo(-3 + lx, ey); ctx.moveTo(3 + lx, ey); ctx.lineTo(7 + lx, ey); ctx.stroke();
+    } else if (this.mode === 'work' && !this.walking) {
+      for (const ex of [-5, 5]) { rr(ex - 2.2 + lx, ey + 0.5, 4.4, 3, 1.5); ctx.fill(); }
+    } else {
+      for (const ex of [-5, 5]) { rr(ex - 2.2 + lx, ey - 3, 4.4, 6.5, 2); ctx.fill(); }
+    }
+    noGlow();
+  }
+  drawAccessoryBody() {
+    if (this.id === 'qa_lead') { ctx.fillStyle = '#F59E0B'; ctx.beginPath(); ctx.moveTo(-2.5, -35); ctx.lineTo(2.5, -35); ctx.lineTo(1.5, -27); ctx.lineTo(0, -25); ctx.lineTo(-1.5, -27); ctx.fill(); }
+    if (this.id === 'execution') { ctx.fillStyle = 'rgba(255,255,255,.85)'; rr(-12, -36, 6, 27, 3); ctx.fill(); rr(6, -36, 6, 27, 3); ctx.fill(); }
+  }
+  drawAccessoryHead(f) {
+    if (this.id === 'qa_lead') {          // headset
+      ctx.strokeStyle = '#1E293B'; ctx.lineWidth = 2.4; ctx.beginPath(); ctx.arc(0, -55, 16, Math.PI * 1.08, Math.PI * 1.92); ctx.stroke();
+      ctx.fillStyle = '#1E293B'; rr(-17.5, -55, 5, 9, 2); ctx.fill(); rr(12.5, -55, 5, 9, 2); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(-15 * f, -47); ctx.quadraticCurveTo(-15 * f, -40, -6 * f, -40); ctx.stroke();
+    } else if (this.id === 'test_design') { // beret + pencil
+      ctx.fillStyle = '#BE185D'; ctx.beginPath(); ctx.ellipse(-3 * f, -63, 14, 5.5, -0.15 * f, 0, Math.PI * 2); ctx.fill();
+      ctx.fillRect(-3 * f - 1, -70, 2, 4);
+      ctx.save(); ctx.translate(14 * f, -58); ctx.rotate(0.5 * f); ctx.fillStyle = '#FACC15'; ctx.fillRect(-1.5, -10, 3, 14); ctx.fillStyle = '#F472B6'; ctx.fillRect(-1.5, -12, 3, 2.5); ctx.restore();
+    } else if (this.id === 'automation_engineer') {  // hard hat
+      ctx.fillStyle = '#FACC15'; ctx.beginPath(); ctx.arc(0, -60, 13.5, Math.PI, 0); ctx.fill(); rr(-17, -61, 34, 4, 2); ctx.fill();
+      ctx.fillStyle = '#EAB308'; rr(-2, -73, 4, 12, 2); ctx.fill();
+    } else if (this.id === 'execution') {  // goggles
+      ctx.strokeStyle = '#7C2D12'; ctx.lineWidth = 2.4; ctx.beginPath(); ctx.moveTo(-15, -59); ctx.lineTo(15, -59); ctx.stroke();
+      for (const gx of [-6, 6]) { ctx.fillStyle = 'rgba(125,211,252,.85)'; ctx.beginPath(); ctx.arc(gx, -60, 4.6, 0, Math.PI * 2); ctx.fill(); ctx.strokeStyle = '#7C2D12'; ctx.lineWidth = 1.6; ctx.stroke(); }
+    }
+  }
+}
+
+class Human {                    // you: the reviewer behind the approval desk
+  constructor() { this.x = N.rv[0]; this.y = N.rv[1]; this.say = ''; this.tone = 'warn'; this.bub = 0; this.stamp = 0; this.wave = 0; this.blink = 2; }
+  update(dt) { this.bub += ((this.say ? 1 : 0) - this.bub) * Math.min(1, dt * 8); this.stamp = Math.max(0, this.stamp - dt * 1.6);
+               this.wave = Math.max(0, this.wave - dt); this.blink -= dt; if (this.blink < -0.12) this.blink = 3 + Math.random() * 3; }
+  key() { return this.x + this.y + 0.02; }
+  base() { return iso(this.x, this.y, 0); }
+  draw() {
+    const [x0, y0] = this.base(), b = Math.sin(T * 1.6) * 0.6;
+    ctx.fillStyle = P.shadow; ctx.beginPath(); ctx.ellipse(x0, y0, 13, 5, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.save(); ctx.translate(x0, y0 - b); ctx.scale(1.1, 1.1);
+    const g = ctx.createLinearGradient(0, -38, 0, -6); g.addColorStop(0, '#FBBF24'); g.addColorStop(1, '#D97706');
+    ctx.fillStyle = g; rr(-13, -38, 26, 30, 11); ctx.fill();
+    ctx.fillStyle = '#FFFBEB'; ctx.beginPath(); ctx.moveTo(-5, -38); ctx.lineTo(0, -31); ctx.lineTo(5, -38); ctx.fill();
+    // arms: stamping or waving
+    ctx.strokeStyle = '#B45309'; ctx.lineWidth = 5; ctx.lineCap = 'round';
+    const s = this.stamp, up = s > 0.5 ? (1 - s) * 2 : s * 2;      // raise then slam
+    ctx.beginPath(); ctx.moveTo(-12, -33); ctx.lineTo(-17, -16); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(12, -33);
+    if (s > 0) ctx.lineTo(17, -20 - up * 22); else if (this.wave > 0) ctx.lineTo(20 + Math.sin(T * 14) * 3, -50); else ctx.lineTo(17, -16);
+    ctx.stroke();
+    if (s > 0) { ctx.fillStyle = '#7C2D12'; rr(12, -30 - up * 22, 10, 7, 2); ctx.fill(); ctx.fillStyle = '#B91C1C'; rr(13.5, -36 - up * 22, 7, 6, 2); ctx.fill(); }
+    // head
+    ctx.fillStyle = '#E9B48A'; ctx.beginPath(); ctx.arc(0, -50, 12, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#3F2A1E'; ctx.beginPath(); ctx.arc(0, -53, 12.5, Math.PI * 1.02, Math.PI * 1.98); ctx.fill(); rr(-12.5, -55, 6, 9, 3); ctx.fill();
+    ctx.fillStyle = '#1F2937';
+    if (this.blink < 0) { ctx.fillRect(-5, -49, 3.5, 1.2); ctx.fillRect(2, -49, 3.5, 1.2); }
+    else { ctx.beginPath(); ctx.arc(-3.5, -48.5, 1.6, 0, Math.PI * 2); ctx.arc(4, -48.5, 1.6, 0, Math.PI * 2); ctx.fill(); }
+    ctx.strokeStyle = '#7C2D12'; ctx.lineWidth = 1.3; ctx.beginPath(); ctx.arc(0.5, -44, 3, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
+    ctx.restore();
+  }
+}
+
+// =============================================================================================== props and machines
+const world = {phases: ['current', 'todo', 'todo', 'todo', 'todo', 'todo'], shelf: [], tiles: [], labRunning: false, labFlash: 0, archiveGlow: 0,
+               val: {busy: false, t: 0, result: null, doc: null, docT: 0}, party: 0, status: 'REQUIREMENTS_INTAKE', names: {}};
+const fx = [];       // particles and floating labels (drawn on top)
+function confetti(gx, gy, z, n = 40) {
+  if (REDUCED) return; const [x, y] = iso(gx, gy, z);
+  const cols = ['#6366F1', '#EC4899', '#14B8A6', '#F97316', '#FACC15', '#22C55E'];
+  for (let i = 0; i < n; i++) fx.push({k: 'c', x, y, vx: (Math.random() - 0.5) * 260, vy: -120 - Math.random() * 220, r: Math.random() * 6,
+    vr: (Math.random() - 0.5) * 12, c: cols[i % cols.length], life: 1.6 + Math.random()});
+}
+function popup(gx, gy, z, s, color, big = false) { const [x, y] = iso(gx, gy, z); fx.push({k: 't', x, y, s, c: color, life: 1.8, big}); }
+function stampFx(s, color) { const [x, y] = iso(2.45, 9.3, 60); fx.push({k: 's', x, y, s, c: color, life: 1.6}); }
+function flyDoc(from, to, label, done) { fx.push({k: 'd', from, to, label, t: 0, life: 1, done}); }
+
+function drawDoc(x, y, label, s) {
+  const c = DOC_COL[label.split(' ')[0]] || '#64748B';
+  ctx.save(); ctx.translate(x, y); ctx.scale(s, s);
+  ctx.fillStyle = shade(c, -0.15); rr(-19, -11, 13, 5, 2); ctx.fill();
+  const g = ctx.createLinearGradient(0, -9, 0, 10); g.addColorStop(0, shade(c, 0.1)); g.addColorStop(1, shade(c, -0.12));
+  ctx.fillStyle = g; rr(-19, -8, 38, 18, 3); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,.9)'; rr(-16, -11.5, 30, 5, 1.5); ctx.fill();
+  text(fit(label.split(' ')[0], 35, 8, 800), 0, 1.5, 8, '#fff', 800);
+  ctx.restore();
+}
+
+function drawFloor() {
+  const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, P.bg[0]); g.addColorStop(1, P.bg[1]); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  // walls
+  const wl = [iso(0, 0, 0), iso(0, GY, 0), iso(0, GY, WALL), iso(0, 0, WALL)], wr = [iso(0, 0, 0), iso(GX, 0, 0), iso(GX, 0, WALL), iso(0, 0, WALL)];
+  let gw = ctx.createLinearGradient(0, OY - WALL, 0, OY + 180); gw.addColorStop(0, shade(P.wallL, dark ? -0.1 : 0.03)); gw.addColorStop(1, P.wallL); poly(wl, gw);
+  gw = ctx.createLinearGradient(0, OY - WALL, 0, OY + 260); gw.addColorStop(0, shade(P.wallR, dark ? -0.1 : 0.03)); gw.addColorStop(1, P.wallR); poly(wr, gw);
+  poly([iso(0, 0, 0), iso(0, GY, 0), iso(0, GY, 9), iso(0, 0, 9)], P.base); poly([iso(0, 0, 0), iso(GX, 0, 0), iso(GX, 0, 9), iso(0, 0, 9)], P.base);
+  poly([iso(-0.25, -0.25, WALL), iso(GX, -0.25, WALL), iso(GX, 0, WALL), iso(0, 0, WALL), iso(0, GY, WALL), iso(-0.25, GY, WALL)], P.wallTop);
+  // floor
+  poly([iso(0, 0), iso(GX, 0), iso(GX, GY), iso(0, GY)], P.floor);
+  ctx.save(); ctx.globalAlpha = 1;
+  for (let i = 0; i < GX; i++) for (let j = 0; j < GY; j++) if ((i + j) % 2) poly([iso(i, j), iso(i + 1, j), iso(i + 1, j + 1), iso(i, j + 1)], P.floor2);
+  ctx.restore();
+  poly([iso(0, 6.3), iso(5.5, 6.3), iso(5.5, GY), iso(0, GY)], P.office);
+  for (let i = 0; i < 11; i++) { const a = iso(0, 6.3 + i * 0.45), b = iso(5.5, 6.3 + i * 0.45); ctx.strokeStyle = 'rgba(120,80,40,' + (dark ? .12 : .08) + ')'; ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke(); }
+  poly([iso(11.8, 6.3), iso(GX, 6.3), iso(GX, GY), iso(11.8, GY)], P.lab);
+  ctx.strokeStyle = P.labLine; ctx.lineWidth = 1;
+  for (let i = 0; i <= 8; i++) { let a = iso(11.8 + i * 0.525, 6.3), b = iso(11.8 + i * 0.525, GY); ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke(); }
+  for (let j = 0; j <= 9; j++) { let a = iso(11.8, 6.3 + j * 0.52), b = iso(GX, 6.3 + j * 0.52); ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke(); }
+  poly([iso(6.2, 6.7), iso(9.9, 6.7), iso(9.9, 9.9), iso(6.2, 9.9)], P.rug);
+  // windows + phase board + wall art
+  for (const [a, b] of [[0.9, 3.7], [12.3, 15.3]]) drawWindow(a, b);
+  drawBoard(); drawNeon(); drawClock();
+}
+function drawWindow(a, b) {
+  plane('gy', a, 0, 150, () => {
+    const w = (b - a) * HX, h = 78;
+    ctx.fillStyle = P.wallTop; rr(-5, -5, w + 10, h + 12, 4); ctx.fill();
+    const g = ctx.createLinearGradient(0, 0, 0, h); g.addColorStop(0, P.sky[0]); g.addColorStop(1, P.sky[1]); ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+    if (dark) { ctx.fillStyle = '#E2E8F0'; for (let i = 0; i < 14; i++) { const sx = (i * 37 + a * 50) % w, sy = (i * 23) % (h - 10) + 4; ctx.globalAlpha = 0.4 + 0.6 * Math.abs(Math.sin(T * 0.8 + i)); ctx.fillRect(sx, sy, 1.6, 1.6); } ctx.globalAlpha = 1;
+      if (a < 5) { ctx.fillStyle = '#FDE68A'; ctx.beginPath(); ctx.arc(w * 0.7, 20, 8, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = P.sky[0]; ctx.beginPath(); ctx.arc(w * 0.7 + 4, 17, 7, 0, Math.PI * 2); ctx.fill(); } }
+    else { ctx.fillStyle = 'rgba(255,255,255,.9)'; for (let i = 0; i < 2; i++) { const cx = ((T * 6 + i * 70 + a * 40) % (w + 60)) - 30, cy = 18 + i * 22; ctx.beginPath(); ctx.ellipse(cx, cy, 16, 6, 0, 0, Math.PI * 2); ctx.ellipse(cx + 10, cy - 3, 10, 6, 0, 0, Math.PI * 2); ctx.fill(); } }
+    ctx.fillStyle = dark ? '#1E293B' : '#F8FAFC'; ctx.fillRect(w / 2 - 1.5, 0, 3, h); ctx.fillRect(0, h / 2 - 1.5, w, 3);
+    ctx.fillStyle = P.wallTop; ctx.fillRect(-8, h + 2, w + 16, 5);
+  });
+}
+function drawBoard() {
+  plane('gy', 4.15, 0, 174, () => {
+    const w = 7.7 * HX, h = 56;
+    ctx.fillStyle = dark ? '#0B1220' : '#1E293B'; rr(-4, -4, w + 8, h + 8, 6); ctx.fill();
+    ctx.fillStyle = dark ? '#020617' : '#0F172A'; rr(0, 0, w, h, 4); ctx.fill();
+    text('STLC PIPELINE', 8, 8, 8, '#94A3B8', 700, 'left');
+    const live = scene && scene.busy; if (live) { ctx.fillStyle = alpha('#22C55E', 0.5 + 0.5 * Math.sin(T * 5)); ctx.beginPath(); ctx.arc(w - 26, 8, 3, 0, 7); ctx.fill(); text('LIVE', w - 8, 8, 8, '#86EFAC', 700, 'right'); }
+    const cw = (w - 16) / 6;
+    BOARD.forEach((n, i) => {
+      const st = world.phases[i] || 'todo', x = 8 + i * cw;
+      const col = {done: '#22C55E', current: '#818CF8', await: '#F59E0B', blocked: '#EF4444', todo: '#334155'}[st];
+      const pul = st === 'current' || st === 'await' ? 0.55 + 0.45 * Math.sin(T * 4) : 1;
+      glow(col, st === 'todo' ? 0 : 10); ctx.fillStyle = alpha(col, pul); rr(x, 18, cw - 6, 8, 3); ctx.fill(); noGlow();
+      text(n, x + (cw - 6) / 2, 35, 8.5, st === 'todo' ? '#64748B' : '#E2E8F0', 800);
+      text(st === 'done' ? '✓ DONE' : st === 'await' ? 'YOUR TURN' : st === 'blocked' ? 'BLOCKED' : st === 'current' ? 'WORKING' : '', x + (cw - 6) / 2, 46, 6.5, col, 800);
+    });
+  });
+}
+function drawNeon() {
+  plane('gx', 0, 7.4, 150, () => {
+    ctx.fillStyle = dark ? 'rgba(2,6,23,.6)' : 'rgba(255,255,255,.7)'; rr(0, 0, 4.3 * HX, 28, 6); ctx.fill();
+    ctx.font = '800 15px "Source Sans Pro",Inter,system-ui,sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    glow('#A78BFA', 14); ctx.fillStyle = dark ? '#C4B5FD' : '#4F46E5'; ctx.fillText('STLC  STUDIO', 4.3 * HX / 2, 15); noGlow();
+  });
+}
+function drawClock() {
+  plane('gx', 0, 1.6, 142, () => {
+    ctx.fillStyle = dark ? '#0F172A' : '#FFFFFF'; ctx.strokeStyle = P.muted; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(0, 0, 12, 0, 7); ctx.fill(); ctx.stroke();
+    const d = new Date(), hA = ((d.getHours() % 12) + d.getMinutes() / 60) / 12 * Math.PI * 2, mA = d.getMinutes() / 60 * Math.PI * 2;
+    ctx.strokeStyle = P.text; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(Math.sin(hA) * 6, -Math.cos(hA) * 6); ctx.stroke();
+    ctx.lineWidth = 1.3; ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(Math.sin(mA) * 9, -Math.cos(mA) * 9); ctx.stroke();
+  });
+}
+
+// --------------------------------------------------------------------------------- static furniture (depth sorted)
+const props = [];
+function prop(key, draw, hit) { props.push({key, draw, hit}); }
+function deskProp(id) {
+  const cx = DESK_X[id], c = COLOR[id], gy0 = 2.95;
+  prop(cx + gy0 + 0.6, () => {
+    box(cx - 0.98, gy0, 0.1, 0.85, 24, 0, P.metal); box(cx + 0.88, gy0, 0.1, 0.85, 24, 0, P.metal);
+    box(cx - 0.95, gy0 + 0.72, 1.9, 0.07, 18, 5, P.metal);
+    box(cx - 1.05, gy0 - 0.05, 2.1, 0.98, 4, 24, P.wood);
+    plane('gy', cx - 0.95, gy0 + 0.93, 27, () => { ctx.fillStyle = dark ? '#0F172A' : '#FFFFFF'; rr(0, 0, 64, 12, 3); ctx.fill(); ctx.fillStyle = c; rr(0, 0, 4, 12, 2); ctx.fill();
+      text(fit(PLATE[id], 56, 7, 800), 34, 6.3, 7, P.text, 800); });
+    // laptop (lid back faces you)
+    box(cx - 0.4, gy0 + 0.22, 0.8, 0.45, 2, 28, P.dk);
+    box(cx - 0.4, gy0 + 0.64, 0.8, 0.05, 20, 30, [shade(P.dk[0], 0.1), P.dk[1], P.dk[2]]);
+    const on = bots[id] && bots[id].mode === 'work' && bots[id].at === 'seat' && !bots[id].walking;
+    plane('gy', cx - 0.4, gy0 + 0.69, 48, () => { glow(c, on ? 12 : 0); ctx.fillStyle = on ? c : alpha(c, 0.45); ctx.beginPath(); ctx.arc(12.8, 9, 3.4, 0, 7); ctx.fill(); noGlow(); });
+    // desk props
+    if (id === 'qa_lead') { box(cx + 0.5, gy0 + 0.15, 0.3, 0.4, 2, 28, ['#FEF3C7', '#FDE68A', '#FCD34D']); mug(cx - 0.78, gy0 + 0.25, c); }
+    if (id === 'test_design') { box(cx + 0.45, gy0 + 0.2, 0.42, 0.36, 3, 28, ['#FCE7F3', '#FBCFE8', '#F9A8D4']); pencilCup(cx - 0.75, gy0 + 0.3); }
+    if (id === 'automation_engineer') { duck(cx + 0.66, gy0 + 0.38); mug(cx - 0.78, gy0 + 0.25, c); }
+    if (id === 'execution') { chart(cx + 0.45, gy0 + 0.25); mug(cx - 0.78, gy0 + 0.25, c); }
+  });
+  prop(cx + 1.75 + 0.05, () => holo(id, cx));      // hologram floats behind the agent's head
+}
+function mug(gx, gy, c) { const [x, y] = iso(gx, gy, 28); ctx.fillStyle = dark ? '#E2E8F0' : '#FFFFFF'; rr(x - 3, y - 8, 6, 8, 1.5); ctx.fill(); ctx.fillStyle = c; ctx.fillRect(x - 3, y - 5, 6, 2); }
+function pencilCup(gx, gy) { const [x, y] = iso(gx, gy, 28); ctx.fillStyle = P.dk[1]; rr(x - 3.5, y - 9, 7, 9, 2); ctx.fill();
+  for (const [dx, col] of [[-2, '#FACC15'], [0.5, '#38BDF8'], [2.5, '#F472B6']]) { ctx.fillStyle = col; ctx.fillRect(x + dx - 0.8, y - 15, 1.6, 7); } }
+function duck(gx, gy) { const [x, y] = iso(gx, gy, 28); ctx.fillStyle = '#FACC15'; ctx.beginPath(); ctx.ellipse(x, y - 4, 5.5, 4, 0, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.arc(x - 3, y - 9, 3.2, 0, 7); ctx.fill(); ctx.fillStyle = '#F97316'; ctx.beginPath(); ctx.moveTo(x - 6, y - 9.5); ctx.lineTo(x - 9, y - 8.5); ctx.lineTo(x - 6, y - 7.5); ctx.fill();
+  ctx.fillStyle = '#0F172A'; ctx.fillRect(x - 4, y - 10.5, 1.2, 1.2); }
+function chart(gx, gy) { const [x, y] = iso(gx, gy, 28); ctx.fillStyle = P.metal[0]; rr(x - 8, y - 16, 16, 14, 2); ctx.fill();
+  [[0.5, '#22C55E'], [0.8, '#22C55E'], [0.35, '#EF4444'], [0.65, '#22C55E']].forEach(([v, c], i) => { ctx.fillStyle = c; ctx.fillRect(x - 6 + i * 3.4, y - 4 - v * 10, 2.4, v * 10); }); }
+
+function holo(id, cx) {
+  const b = bots[id]; if (!b) return;
+  const on = b.mode === 'work' && b.at === 'seat' && !b.walking; b.holo = (b.holo || 0) + ((on ? 1 : 0) - (b.holo || 0)) * 0.08;
+  const a = b.holo; if (a < 0.02) return;
+  const c = COLOR[id], gy = 1.75, left = cx - 1.05;
+  // beam from the laptop
+  const [lx, ly] = iso(cx, 3.35, 46), [hx1, hy1] = iso(left + 0.1, gy, 74), [hx2, hy2] = iso(left + 2.0, gy, 74);
+  ctx.save(); ctx.globalAlpha = a * 0.35; const bg = ctx.createLinearGradient(lx, ly, lx, hy1); bg.addColorStop(0, alpha(c, 0.6)); bg.addColorStop(1, alpha(c, 0));
+  ctx.fillStyle = bg; ctx.beginPath(); ctx.moveTo(lx - 3, ly); ctx.lineTo(hx1, hy1); ctx.lineTo(hx2, hy2); ctx.lineTo(lx + 3, ly); ctx.fill(); ctx.restore();
+  plane('gy', left, gy, 116, () => {
+    const w = 2.1 * HX, h = 42; ctx.save(); ctx.globalAlpha = a;
+    glow(c, 16); ctx.fillStyle = alpha(c, dark ? 0.22 : 0.24); rr(0, 0, w, h, 5); ctx.fill(); noGlow();
+    ctx.strokeStyle = alpha(c, 0.8); ctx.lineWidth = 1.2; rr(0, 0, w, h, 5); ctx.stroke();
+    ctx.fillStyle = alpha(c, 0.9);
+    const k = Math.floor(T * 3);
+    if (id === 'qa_lead') {                     // a document being written
+      ctx.fillRect(6, 5, 26, 3);
+      for (let i = 0; i < 6; i++) { const len = i === (k % 6) ? ((T * 40) % 40) : [44, 38, 48, 30, 42, 36][i]; ctx.globalAlpha = a * (i <= k % 6 ? 0.9 : 0.25); ctx.fillRect(6, 12 + i * 4.6, Math.min(len, 50), 2); }
+    } else if (id === 'test_design') {          // a table of cases filling in
+      for (let r = 0; r < 5; r++) for (let q = 0; q < 3; q++) { ctx.globalAlpha = a * ((r * 3 + q) <= k % 16 ? 0.85 : 0.2); ctx.fillRect(5 + q * 19, 5 + r * 7, 16, 4.5); }
+    } else if (id === 'automation_engineer') {  // code, or the browser when it is inspecting the app
+      if (b.browse && T - b.browse.t < 6) {
+        ctx.fillRect(4, 4, w - 8, 6); ctx.globalAlpha = a; text(fit(b.browse.path, w - 14, 6.5, 700), 7, 7.2, 6.5, dark ? '#0F172A' : '#FFFFFF', 700, 'left');
+        ctx.globalAlpha = a * 0.6; ctx.fillStyle = alpha(c, 0.9); ctx.fillRect(4, 13, 18, 24); for (let i = 0; i < 4; i++) ctx.fillRect(26, 13 + i * 6, 30 - i * 5, 3);
+        const sy = 13 + ((T * 18) % 26); ctx.globalAlpha = a; ctx.fillStyle = '#FACC15'; ctx.fillRect(4, sy, w - 8, 1.2);
+      } else {
+        const cols = ['#A5B4FC', '#F9A8D4', '#86EFAC', '#FDE68A'];
+        for (let i = 0; i < 7; i++) { const n = (i + k) % 9; ctx.fillStyle = cols[n % 4]; ctx.globalAlpha = a * 0.85; ctx.fillRect(5 + (n % 3) * 5, 4 + i * 5.3, 14 + (n * 7) % 30, 2.2); }
+      }
+    } else {                                    // bars of a result chart
+      for (let i = 0; i < 6; i++) { const v = 0.35 + 0.5 * Math.abs(Math.sin(T * 1.4 + i * 1.3)); ctx.fillStyle = i === 2 ? '#F87171' : '#4ADE80'; ctx.globalAlpha = a * 0.85; ctx.fillRect(6 + i * 10, h - 5 - v * 30, 6, v * 30); }
+    }
+    ctx.restore();
+  });
+}
+
+function glassWall(x0, y0, x1, y1, gaps, deco) {     // straight glass partition split into unit segments for depth sorting
+  const len = Math.hypot(x1 - x0, y1 - y0), n = Math.ceil(len / 0.5);
+  for (let i = 0; i < n; i++) {
+    const a = i / n, b = (i + 1) / n, ax = x0 + (x1 - x0) * a, ay = y0 + (y1 - y0) * a, bx = x0 + (x1 - x0) * b, by = y0 + (y1 - y0) * b;
+    const mid = x0 === x1 ? (ay + by) / 2 : (ax + bx) / 2;
+    if (gaps.some(([g0, g1]) => mid > g0 && mid < g1)) continue;
+    prop(Math.max(ax, bx) + Math.max(ay, by) - 0.05, () => {
+      poly([iso(ax, ay, 0), iso(bx, by, 0), iso(bx, by, 64), iso(ax, ay, 64)], P.glass);
+      ctx.strokeStyle = P.glassEdge; ctx.lineWidth = 1.2; const p0 = iso(ax, ay, 64), p1 = iso(bx, by, 64), q0 = iso(ax, ay, 0), q1 = iso(bx, by, 0);
+      ctx.beginPath(); ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]); ctx.moveTo(q0[0], q0[1] - 4); ctx.lineTo(q1[0], q1[1] - 4); ctx.stroke();
+      ctx.strokeStyle = 'rgba(255,255,255,' + (dark ? 0.08 : 0.5) + ')'; const r0 = iso(ax + (bx - ax) * 0.2, ay + (by - ay) * 0.2, 54), r1 = iso(ax + (bx - ax) * 0.45, ay + (by - ay) * 0.45, 22);
+      ctx.beginPath(); ctx.moveTo(r0[0], r0[1]); ctx.lineTo(r1[0], r1[1]); ctx.stroke();
+      if (deco) deco(ax, ay, bx, by);
+    });
+  }
+}
+
+function buildProps() {
+  props.length = 0;
+  // archive (requirements) on the left wall
+  prop(0.7 + 1.6 + 0.4, () => {
+    box(0, 0.45, 0.7, 2.3, 106, 0, P.wood);
+    plane('gx', 0.7, 2.75, 104, () => {
+      const w = 2.3 * HX; ctx.fillStyle = dark ? 'rgba(0,0,0,.25)' : 'rgba(255,255,255,.35)';
+      for (let s = 0; s < 3; s++) { ctx.fillRect(4, 8 + s * 32, w - 8, 26); }
+      const cols = ['#3B82F6', '#60A5FA', '#2563EB', '#93C5FD', '#1D4ED8'];
+      for (let s = 0; s < 3; s++) for (let i = 0; i < 9; i++) { ctx.fillStyle = cols[(i + s) % 5]; ctx.fillRect(7 + i * 7.6, 12 + s * 32 + (i % 3), 5.5, 22 - (i % 3)); }
+      if (world.archiveGlow > 0) { ctx.fillStyle = alpha('#FACC15', world.archiveGlow * 0.5); rr(2, 4, w - 4, 98, 4); ctx.fill(); }
+      text('REQUIREMENTS', w / 2, -6, 8, P.muted, 700);
+    });
+  }, {kind: 'page', page: 'Requirements', name: 'Requirements archive', info: 'Confirmed requirement baselines the QA Lead reads from', at: [0.35, 1.6, 60]});
+  // coffee corner
+  prop(0.75 + 5.5, () => {
+    box(0, 4.1, 0.75, 1.4, 32, 0, P.wood);
+    box(0.08, 4.25, 0.45, 0.65, 30, 32, P.dk);
+    const [x, y] = iso(0.53, 4.6, 50); ctx.fillStyle = '#EF4444'; ctx.beginPath(); ctx.arc(x, y, 1.8, 0, 7); ctx.fill();
+    mug(0.5, 5.1, '#F59E0B');
+    const busy = Object.values(bots).some(b => b.mode === 'coffee');
+    if (busy && !REDUCED) { const [sx, sy] = iso(0.5, 5.1, 40); ctx.strokeStyle = 'rgba(148,163,184,.6)'; ctx.lineWidth = 1.5;
+      for (let i = 0; i < 2; i++) { ctx.beginPath(); for (let k = 0; k < 10; k++) { const yy = sy - k * 2 - ((T * 12) % 6); const xx = sx + i * 3 + Math.sin(k * 0.8 + T * 3) * 2; k ? ctx.lineTo(xx, yy) : ctx.moveTo(xx, yy); } ctx.stroke(); } }
+    plane('gx', 0, 5.45, 92, () => { ctx.fillStyle = dark ? 'rgba(2,6,23,.55)' : 'rgba(255,255,255,.8)'; rr(0, 0, 44, 15, 4); ctx.fill(); text('☕ COFFEE', 22, 8, 7.5, P.muted, 700); });
+  }, {kind: 'info', name: 'Coffee corner', info: 'Agents wait here when the AI provider is busy or rate-limited', at: [0.4, 4.8, 40]});
+  for (const id of AG) deskProp(id);
+  // validation machine (deterministic checks, not AI)
+  prop(8.0 + 7.7 + 0.3, drawValidation, {kind: 'validation', name: 'Validation desk', info: 'Rule-based checks every draft must pass before it reaches you', at: [8.0, 7.7, 40]});
+  // your office: glass, desk, shelf
+  glassWall(0, 6.3, 5.5, 6.3, [[3.9, 4.8]], (ax, ay, bx) => {
+    if (ax < 0.1) plane('gy', 0.25, 6.3, 54, () => { ctx.fillStyle = alpha('#F59E0B', dark ? 0.25 : 0.16); rr(0, 0, 112, 16, 4); ctx.fill(); text('YOUR OFFICE · APPROVAL GATES', 56, 8.5, 7.5, dark ? '#FCD34D' : '#B45309', 700); });
+  });
+  glassWall(5.5, 6.3, 5.5, GY, [], null);
+  prop(0.6 + 8.0 + 0.2, () => {
+    box(0, 6.75, 0.6, 2.6, 78, 0, P.wood);
+    plane('gx', 0.6, 9.35, 76, () => {
+      const w = 2.6 * HX; ctx.fillStyle = dark ? 'rgba(0,0,0,.25)' : 'rgba(255,255,255,.35)'; ctx.fillRect(3, 6, w - 6, 30); ctx.fillRect(3, 42, w - 6, 30);
+      text('APPROVED', w / 2, -5, 7.5, dark ? '#FCD34D' : '#B45309', 700);
+      world.shelf.forEach((it, i) => { const row = i < 6 ? 0 : 1, col = i % 6; const c = DOC_COL[it.label.split(' ')[0]] || '#64748B';
+        const x = 8 + col * 12.5, y = 9 + row * 36; ctx.fillStyle = shade(c, -0.05); rr(x, y, 10, 26, 2); ctx.fill(); ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.fillRect(x + 2, y + 4, 6, 3);
+        ctx.fillStyle = '#22C55E'; ctx.beginPath(); ctx.arc(x + 5, y + 19, 2.6, 0, 7); ctx.fill(); });
+    });
+  }, {kind: 'page', page: null, name: 'Approved shelf', info: 'Everything you approved. The next agent picks its input up here', at: [0.3, 8.0, 50]});
+  prop(2.45 + 7.85 - 0.2, () => {        // reviewer's chair (behind the reviewer)
+    box(2.1, 7.75, 0.7, 0.12, 34, 12, [shade('#F59E0B', -0.1), shade('#F59E0B', -0.3), shade('#F59E0B', -0.45)]);
+  });
+  prop(3.4 + 9.75 - 0.4, () => {
+    box(1.45, 8.95, 1.95, 0.85, 4, 24, P.wood); box(1.5, 9.0, 0.1, 0.75, 24, 0, P.wood); box(3.25, 9.0, 0.1, 0.75, 24, 0, P.wood);
+    box(1.55, 9.6, 1.75, 0.08, 18, 4, P.wood);
+    box(1.6, 9.05, 0.45, 0.35, 5, 28, ['#E2E8F0', '#CBD5E1', '#94A3B8']);
+    const waiting = scene && scene.gate && scene.gate.agent && scene.gate.action === 'review';
+    if (waiting) { const [x, y] = iso(1.83, 9.2, 42); ctx.fillStyle = '#EF4444'; glow('#EF4444', 10); ctx.beginPath(); ctx.arc(x, y, 6, 0, 7); ctx.fill(); noGlow(); text('1', x, y + 0.5, 8, '#fff', 800); }
+    box(2.85, 9.2, 0.22, 0.22, 10, 28, ['#7C2D12', '#991B1B', '#7F1D1D']);
+    plane('gy', 1.7, 9.8, 22, () => { text('REVIEWER', 26, 5, 7, P.muted, 700); });
+  }, {kind: 'review', name: 'Your desk', info: 'Click to open what is waiting for your decision', at: [2.4, 9.3, 40]});
+  // test lab
+  glassWall(11.8, 6.3, GX, 6.3, [[12.6, 13.6]], null);
+  glassWall(11.8, 6.3, 11.8, GY, [], (ax, ay) => { if (Math.abs(ay - 10.3) < 0.26) plane('gx', 11.8, 10.7, 50, () => { ctx.fillStyle = alpha('#0EA5E9', dark ? 0.25 : 0.16); rr(0, 0, 50, 15, 4); ctx.fill(); text('TEST LAB', 25, 8, 8, dark ? '#7DD3FC' : '#0369A1', 800); }); });
+  prop(13.8 + 6.35 + 0.1, drawResultsBoard, {kind: 'page', page: 'Automation & Execution', name: 'Results board', info: 'Latest result of every test case', at: [14.8, 6.4, 50]});
+  prop(15.95 + 9.7 - 0.3, () => drawRack(15.2, 8.7));
+  prop(15.95 + 10.85 - 0.3, () => drawRack(15.2, 9.85));
+  prop(13.55 + 9.55, drawChamber, {kind: 'page', page: 'Automation & Execution', name: 'Test chamber', info: 'Runs the approved Playwright/pytest scripts in a restricted runner', at: [13.55, 9.55, 40]});
+  // the AI model: only the four agents talk to it
+  prop(15.1 + 3.4, drawCore, {kind: 'info', name: 'AI model', info: '', at: [15.1, 3.4, 60], core: true});
+  // plants
+  prop(15.4 + 0.7, () => plant(15.4, 0.7, 1.2)); prop(5.0 + 10.5, () => plant(5.0, 10.5, 0.9)); prop(10.6 + 10.4, () => plant(10.6, 10.4, 1.0));
+  props.sort((a, b) => a.key - b.key);
+}
+function plant(gx, gy, s) {
+  box(gx - 0.22, gy - 0.22, 0.44, 0.44, 18 * s, 0, [P.pot, shade(P.pot, -0.08), shade(P.pot, -0.18)]);
+  const [x, y] = iso(gx, gy, 18 * s);
+  for (let i = 0; i < 7; i++) { const a = -Math.PI / 2 + (i - 3) * 0.42 + Math.sin(T * 1.2 + i) * 0.04; ctx.fillStyle = i % 2 ? P.plant[0] : P.plant[1];
+    ctx.save(); ctx.translate(x, y); ctx.rotate(a); ctx.beginPath(); ctx.ellipse(16 * s, 0, 16 * s, 5 * s, 0, 0, 7); ctx.fill(); ctx.restore(); }
+}
+const CORE = [15.1, 3.4, 70];
+function modelBusy() { return Object.values(bots).some(b => b.mode === 'coffee'); }
+function modelInUse() { return Object.values(bots).some(b => b.mode === 'work' && b.at === 'seat' && !b.walking); }
+function drawCore() {
+  box(14.7, 3.0, 0.8, 0.8, 26, 0, P.dk);
+  box(14.8, 3.1, 0.6, 0.6, 6, 26, [shade(P.dk[0], 0.15), P.dk[1], P.dk[2]]);
+  plane('gy', 14.72, 3.8, 22, () => { ctx.fillStyle = P.screen; rr(1, 1, 25, 12, 2); ctx.fill(); text('AI', 13.5, 7.5, 8, modelBusy() ? '#FBBF24' : '#A5B4FC', 900); });
+  const [x, y] = iso(CORE[0], CORE[1], CORE[2]), busy = modelBusy(), use = modelInUse(), c = busy ? '#F59E0B' : '#8B5CF6';
+  const f = Math.sin(T * 2) * 3, rad = 15 + (use ? Math.sin(T * 8) * 1.5 : 0);
+  const [sx, sy] = iso(CORE[0], CORE[1], 32); ctx.fillStyle = P.shadow; ctx.beginPath(); ctx.ellipse(sx, sy, 12, 5, 0, 0, 7); ctx.fill();
+  glow(c, use || busy ? 30 : 14);
+  const g = ctx.createRadialGradient(x - 5, y - 5 + f, 2, x, y + f, rad); g.addColorStop(0, '#FFFFFF'); g.addColorStop(0.35, shade(c, 0.35)); g.addColorStop(1, shade(c, -0.25));
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y + f, rad, 0, 7); ctx.fill(); noGlow();
+  ctx.strokeStyle = alpha(c, 0.8); ctx.lineWidth = 1.5;
+  for (let k = 0; k < 2; k++) { ctx.beginPath(); ctx.ellipse(x, y + f, rad + 8 + k * 5, 5 + k * 2, Math.sin(T * (0.8 + k * 0.5)) * 0.4 + k, 0, 7); ctx.stroke(); }
+  const [lx, ly] = iso(CORE[0] + 0.45, CORE[1] + 0.45, 0); text(fit((scene && scene.model) || 'AI model', 150, 9, 700), lx, ly + 12, 9, P.muted, 700);
+}
+function beams() {                       // dashed light from every agent that is calling the model right now
+  const [cx, cy] = iso(CORE[0], CORE[1], CORE[2]);
+  for (const id of AG) {
+    const b = bots[id]; if (!(b.mode === 'work' && b.at === 'seat' && !b.walking) || (b.holo || 0) < 0.5) continue;
+    const [hx, hy] = iso(DESK_X[id] + 0.6, 1.75, 116);
+    ctx.save(); ctx.strokeStyle = alpha(COLOR[id], 0.75); ctx.lineWidth = 2; ctx.setLineDash([4, 7]); ctx.lineDashOffset = -T * 40;
+    ctx.beginPath(); ctx.moveTo(hx, hy); ctx.quadraticCurveTo((hx + cx) / 2, Math.min(hy, cy) - 40, cx, cy); ctx.stroke(); ctx.restore();
+  }
+}
+function drawRack(gx, gy) {
+  box(gx, gy, 0.75, 1.0, 80, 0, P.dk);
+  plane('gy', gx, gy + 1.0, 76, () => {
+    for (let r = 0; r < 8; r++) { ctx.fillStyle = 'rgba(255,255,255,.06)'; ctx.fillRect(2, 4 + r * 9, 20, 6);
+      for (let l = 0; l < 3; l++) { const on = world.labRunning ? Math.sin(T * 12 + r * 1.7 + l * 2.3 + gy) > 0 : (r + l) % 3 === 0;
+        const c = l === 2 && world.tiles.some(t => t.s === 'FAILED') && !world.labRunning ? '#EF4444' : '#22C55E';
+        glow(c, on ? 6 : 0); ctx.fillStyle = on ? c : alpha(c, 0.18); ctx.fillRect(4 + l * 5, 6 + r * 9, 2.6, 2.6); noGlow(); } }
+  });
+}
+function drawChamber() {
+  const [x, y] = iso(13.55, 9.55, 0), r = 17, h = 70, run = world.labRunning;
+  ctx.fillStyle = P.dk[1]; ctx.beginPath(); ctx.ellipse(x, y, r + 5, (r + 5) / 2, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = P.dk[0]; ctx.fillRect(x - r - 5, y - 8, (r + 5) * 2, 8); ctx.beginPath(); ctx.ellipse(x, y - 8, r + 5, (r + 5) / 2, 0, 0, 7); ctx.fill();
+  const g = ctx.createLinearGradient(x - r, 0, x + r, 0); g.addColorStop(0, alpha('#7DD3FC', dark ? 0.12 : 0.18)); g.addColorStop(0.35, alpha('#E0F2FE', dark ? 0.25 : 0.45)); g.addColorStop(1, alpha('#38BDF8', dark ? 0.12 : 0.2));
+  ctx.fillStyle = g; ctx.fillRect(x - r, y - 8 - h, r * 2, h);
+  if (run && !REDUCED) for (let i = 0; i < 6; i++) { const p = ((T * 0.6 + i / 6) % 1), cy = y - 12 - p * (h - 10), c = ['#22C55E', '#38BDF8', '#A78BFA'][i % 3];
+    glow(c, 8); ctx.fillStyle = alpha(c, 1 - p * 0.6); rr(x - 5 + Math.sin(i * 2 + T * 3) * 6, cy - 5, 10, 10, 2); ctx.fill(); noGlow(); }
+  for (let k = 0; k < 3; k++) { const ry = y - 20 - k * 22, c = run ? '#38BDF8' : P.glassEdge; ctx.strokeStyle = c; ctx.lineWidth = 1.6; glow('#38BDF8', run ? 10 : 0);
+    ctx.beginPath(); ctx.ellipse(x, ry, r, r / 2, 0, 0, Math.PI); ctx.stroke(); noGlow(); }
+  ctx.fillStyle = P.dk[0]; ctx.beginPath(); ctx.ellipse(x, y - 8 - h, r + 3, (r + 3) / 2, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = run ? '#38BDF8' : P.dk[2]; glow('#38BDF8', run ? 14 : 0); ctx.beginPath(); ctx.ellipse(x, y - 8 - h, r - 4, (r - 4) / 2, 0, 0, 7); ctx.fill(); noGlow();
+  if (world.labFlash > 0) { ctx.fillStyle = alpha(world.labFlashC || '#22C55E', world.labFlash * 0.5); ctx.beginPath(); ctx.ellipse(x, y - 8, r + 18, (r + 18) / 2, 0, 0, 7); ctx.fill(); }
+}
+function drawResultsBoard() {
+  box(13.75, 6.32, 2.15, 0.06, 66, 18, P.dk);
+  plane('gy', 13.75, 6.38, 84, () => {
+    const w = 2.15 * HX, h = 66; ctx.fillStyle = P.screen; rr(2, 2, w - 4, h - 4, 3); ctx.fill();
+    const tiles = world.tiles, pass = tiles.filter(t => t.s === 'PASSED').length;
+    text(tiles.length ? `RESULTS ${pass}/${tiles.length}` : 'RESULTS', 6, 9, 7, '#94A3B8', 700, 'left');
+    if (world.labRunning) { ctx.fillStyle = alpha('#38BDF8', 0.5 + 0.5 * Math.sin(T * 6)); ctx.beginPath(); ctx.arc(w - 9, 9, 2.6, 0, 7); ctx.fill(); }
+    const n = Math.max(1, tiles.length), cols = n <= 6 ? 3 : n <= 12 ? 4 : n <= 20 ? 5 : 7, sz = Math.min(14, (w - 12) / cols - 2.5);
+    tiles.slice(0, cols * 4).forEach((t, i) => {
+      const cx = 6 + (i % cols) * (sz + 2.5), cy = 16 + Math.floor(i / cols) * (sz + 2.5);
+      const c = {PASSED: '#22C55E', FAILED: '#EF4444', BLOCKED: '#F59E0B', SKIPPED: '#64748B', UNSTABLE: '#A78BFA', RUNNING: '#38BDF8'}[t.s] || '#334155';
+      const a = t.s === 'RUNNING' ? 0.35 + 0.65 * Math.abs(Math.sin(T * 4 + i)) : 1;
+      glow(c, 6); ctx.fillStyle = alpha(c, a); rr(cx, cy, sz, sz, 2); ctx.fill(); noGlow();
+    });
+    if (!tiles.length) text('no run yet', w / 2, 38, 7, '#475569', 600);
+  });
+}
+function drawValidation() {
+  const v = world.val, run = v.busy;
+  box(6.45, 7.35, 3.1, 0.7, 12, 0, [shade(P.metal[0], 0), P.metal[1], P.metal[2]]);
+  // belt stripes
+  ctx.strokeStyle = alpha(P.muted, 0.35); ctx.lineWidth = 1;
+  for (let i = 0; i < 12; i++) { const gx = 6.55 + ((i * 0.25 + (run ? T * 0.5 : 0)) % 3.0); const a = iso(gx, 7.4, 12), b = iso(gx, 8.0, 12); ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke(); }
+  box(7.85, 7.12, 0.3, 0.22, 66, 0, [shade('#EF4444', 0.1), shade('#EF4444', -0.1), shade('#EF4444', -0.25)]);
+  if (v.doc) { const gx = 6.7 + v.docT * 2.6, [x, y] = iso(gx, 7.7, 22); drawDoc(x, y - 6, v.doc, 0.9); }
+  // scanning plane
+  const col = v.result === 'ok' ? '#22C55E' : v.result === 'bad' ? '#EF4444' : '#38BDF8';
+  if (run || v.result) { plane('gx', 8.0, 8.05, 62, () => { const w = 0.7 * HX; glow(col, 14); ctx.fillStyle = alpha(col, run ? 0.18 + 0.12 * Math.sin(T * 10) : 0.22); ctx.fillRect(0, 0, w, 50);
+      if (run) { const sy = (T * 60) % 50; ctx.fillStyle = alpha(col, 0.9); ctx.fillRect(0, sy, w, 2); } noGlow(); }); }
+  box(7.85, 8.05, 0.3, 0.22, 66, 0, [shade('#EF4444', 0.1), shade('#EF4444', -0.1), shade('#EF4444', -0.25)]);
+  box(7.8, 7.08, 0.4, 1.24, 9, 62, [shade('#EF4444', 0.15), shade('#EF4444', -0.08), shade('#EF4444', -0.22)]);
+  plane('gy', 7.8, 8.32, 70, () => { ctx.fillStyle = P.screen; rr(1, 1, 11.6, 7, 2); ctx.fill(); glow(col, 8); ctx.fillStyle = col; ctx.beginPath(); ctx.arc(6.8, 4.5, 2, 0, 7); ctx.fill(); noGlow(); });
+  plane('gy', 6.55, 8.05, 10, () => { text('VALIDATION · RULES, NOT AI', 48, 4.5, 6.5, dark ? '#FCA5A5' : '#B91C1C', 800); });
+}
+
+// =============================================================================================== state: bots, director
+const bots = {}; for (const id of AG) bots[id] = new Bot(id);
+const you = new Human();
+let scene = null, seen = 0, sessionId = null, queue = [], playing = false, replaying = false, lastStatus = null, booted = false;
+
+function placeOf(mode) { return {validate: 'val', await: 'visit', lab: 'lab', coffee: 'coffee'}[mode] || 'seat'; }
+function toneOf(mode) { return {await: 'warn', ready: 'warn', coffee: 'warn', blocked: 'bad', failed: 'bad', done: 'ok', work: 'work'}[mode] || ''; }
+function apply(id, a, instant) {
+  const b = bots[id]; if (!b) return;
+  b.mode = a.mode; b.say = a.say || ''; b.tone = toneOf(a.mode);
+  b.mood = ['blocked', 'failed'].includes(a.mode) ? 'sad' : a.mode === 'done' ? 'happy' : 'neutral';
+  b.doc = a.doc || null; b.arms = 'down';
+  const p = placeOf(a.mode);
+  if (instant) { const s = b.spot(p); b.x = s[0]; b.y = s[1]; b.path = []; b.at = p; } else if (b.at !== p || b.walking) b.goto(p);
+}
+function syncWorld(s) {
+  world.phases = s.phases.slice(); world.shelf = s.shelf.slice(); world.tiles = s.lab.tiles.slice(); world.labRunning = s.lab.running;
+  world.val.busy = Object.values(s.agents).some(a => a.mode === 'validate') && s.busy;
+  if (!world.val.busy) { world.val.doc = null; world.val.result = null; }
+}
+function reconcile(instant) {
+  if (!scene) return;
+  for (const id of AG) apply(id, scene.agents[id], instant);
+  syncWorld(scene);
+  const g = scene.gate;
+  you.alert = !!(g && g.action === 'review' && g.agent);       // the waiting agent does the talking; you get a blinking "!"
+  you.say = !g || you.alert ? '' : g.action === 'run' ? 'Press “Run next steps”' : g.action === 'resume' ? 'Press “Resume”' : g.action === 'review' ? (/BLOCKED/.test(scene.status) ? 'Needs my decision' : 'Add requirements to start') : '';
+  you.tone = g && g.action === 'resume' ? 'bad' : 'warn';
+  world.status = scene.status;
+}
+
+// ---- stories: one per real event, played in order
+const pick = (b, label) => { b.doc = label; b.react = 0.4; };
+async function story(e) {
+  const d = e.d || {}, b = bots[e.agent];
+  switch (e.kind) {
+    case 'AGENT_START': {
+      if (!b) return; b.mode = 'walk'; b.mood = 'neutral'; b.tone = 'work'; b.say = e.text;
+      const where = {archive: 'arch', shelf: 'shelf', lab: 'lab', office: 'visit'}[d.source];
+      if (where && d.item) { b.say = 'Getting the ' + d.item.toLowerCase(); await b.goto(where); if (where === 'arch') world.archiveGlow = 1; pick(b, d.item); await sleep(0.45); b.say = e.text; }
+      await b.goto('seat'); b.doc = null; b.mode = 'work'; await sleep(0.8); return;
+    }
+    case 'AGENT_SENT_BACK': {
+      if (!b) return; b.doc = b.doc || 'DRAFT'; b.mode = 'walk'; b.say = 'Self-check at the validation desk';
+      await b.goto('val'); await scan(b, false, 'DRAFT'); b.mood = 'sad'; b.say = e.text; b.tone = 'bad'; await sleep(1.6);
+      await b.goto('seat'); b.mood = 'neutral'; b.doc = null; b.mode = 'work'; b.tone = 'work'; b.say = 'Fixing my draft'; await sleep(0.6); return;
+    }
+    case 'AGENT_RETRY_WAIT': {
+      if (!b) return; b.mode = 'walk'; b.say = 'AI model busy: coffee break'; b.tone = 'warn'; await b.goto('coffee'); b.mode = 'coffee'; await sleep(1.4); return;
+    }
+    case 'AGENT_DONE': {
+      if (!b) return; if (b.at !== 'seat') await b.goto('seat');
+      b.mode = 'idle'; b.say = e.text; b.tone = 'ok'; b.mood = 'happy'; const out = OUTPUT[d.task]; if (out) pick(b, out);
+      popup(b.x, b.y, 90, '✓', '#22C55E'); await sleep(1.2); b.mood = 'neutral'; return;
+    }
+    case 'AGENT_FAILED': {
+      if (!b) return; b.mood = 'sad'; b.tone = 'bad'; b.say = e.text; b.mode = 'failed'; await b.goto('seat'); await sleep(1.6); return;
+    }
+    case 'VALIDATION': {
+      const owner = bots[GATE_OWNER[d.gate]]; if (!owner) return; owner.doc = owner.doc || GATE_DOC[d.gate]; owner.mode = 'walk'; owner.say = 'To the validation desk'; owner.tone = '';
+      await owner.goto('val'); const ok = d.result === 'passed'; await scan(owner, ok, owner.doc);
+      owner.say = e.text; owner.tone = ok ? 'ok' : 'bad'; owner.mood = ok ? 'happy' : 'sad';
+      if (ok) { world.phases[GATE_PHASE[d.gate]] = 'await'; owner.jump(1); await sleep(1.0); owner.say = 'Taking it to you'; await owner.goto('visit'); owner.mode = 'await'; owner.tone = 'warn'; owner.mood = 'neutral'; owner.say = 'Waiting for your review'; }
+      else { await sleep(1.6); await owner.goto('seat'); owner.doc = d.result === 'sent_back' ? null : owner.doc; owner.mode = d.result === 'sent_back' ? 'work' : 'blocked'; owner.say = d.result === 'sent_back' ? 'One automatic fix…' : e.text; owner.mood = d.result === 'sent_back' ? 'neutral' : 'sad'; }
+      return;
+    }
+    case 'DECISION': {
+      const ok = d.decision === 'APPROVED' || d.decision === 'ANSWERED' || d.decision === 'RETRY';
+      if (d.gate === 'BASELINE') {
+        you.stamp = 1; await sleep(0.5); stampFx('CONFIRMED', '#22C55E');
+        flyDoc(iso(2.4, 9.3, 40), iso(0.4, 1.6, 70), 'REQ', () => { world.archiveGlow = 1; world.shelf = [{label: 'REQ v' + (d.version || 1), kind: 'req'}]; });
+        world.phases = ['current', 'todo', 'todo', 'todo', 'todo', 'todo']; await sleep(1.4); return;
+      }
+      if (d.gate === 'CLARIFICATION') { const q = bots.qa_lead; you.wave = 1.2; q.say = 'Got your answers'; q.tone = 'ok'; await q.goto('visit'); pick(q, 'ANSWERS'); await sleep(0.5); await q.goto('seat'); q.doc = null; return; }
+      const owner = bots[GATE_OWNER[d.gate]]; if (!owner) return;
+      if (d.decision === 'RETRY') { you.wave = 1.2; owner.mood = 'neutral'; owner.say = 'Trying again'; owner.tone = 'work'; await sleep(1.0); return; }
+      const label = (GATE_DOC[d.gate] || 'DRAFT') + (d.version ? ' v' + d.version : '');
+      if (owner.at !== 'visit') { owner.doc = label; owner.mode = 'walk'; owner.say = 'Bringing it to you'; await owner.goto('visit'); }
+      owner.doc = label; owner.mode = 'await'; await sleep(0.4); you.stamp = 1; await sleep(0.55);
+      if (ok) {
+        stampFx('APPROVED', '#22C55E'); const from = iso(owner.x, owner.y, 40); owner.doc = null;
+        flyDoc(from, iso(0.35, 8.0, 50), label, () => { if (!world.shelf.some(s => s.label === label)) world.shelf.push({label, kind: ''}); });
+        world.phases[GATE_PHASE[d.gate]] = 'done'; if (GATE_PHASE[d.gate] < 5) world.phases[GATE_PHASE[d.gate] + 1] = 'current';
+        owner.mood = 'happy'; owner.say = 'Approved!'; owner.tone = 'ok'; owner.arms = 'up'; owner.jump(2); confetti(owner.x, owner.y, 70, d.gate === 'PHASE_4' ? 10 : 26);
+        await sleep(1.4); owner.arms = 'down';
+        if (d.gate === 'PHASE_4') await party();
+      } else {
+        stampFx('CHANGES', '#EF4444'); owner.mood = 'sad'; owner.say = 'Changes requested'; owner.tone = 'bad'; await sleep(1.4);
+      }
+      await owner.goto('seat'); owner.doc = null; owner.mood = ok ? 'happy' : 'neutral'; owner.mode = ok ? 'done' : 'idle'; return;
+    }
+    case 'LAB_RUN': {
+      const eng = bots.automation_engineer; const fix = d.purpose === 'POST_REPAIR';
+      eng.doc = fix ? 'FIX' : 'SCRIPTS'; eng.mode = 'walk'; eng.say = fix ? 'Re-running the repaired tests' : 'Carrying the scripts to the lab'; eng.tone = 'work';
+      await eng.goto('lab'); eng.doc = null; eng.mode = 'lab'; eng.say = e.text;
+      const ids = d.tests || []; const keep = world.tiles.filter(t => !ids.includes(t.id)); world.tiles = keep.concat(ids.map(id => ({id, s: 'RUNNING'}))).sort((a, b) => a.id < b.id ? -1 : 1);
+      world.labRunning = true; await sleep(1.6); return;
+    }
+    case 'LAB_RESULT': {
+      world.labRunning = false; const res = d.results || {}; world.tiles = world.tiles.map(t => res[t.id] ? {id: t.id, s: res[t.id]} : t);
+      for (const id in res) if (!world.tiles.some(t => t.id === id)) world.tiles.push({id, s: res[id]});
+      const bad = (d.failed || 0) + (d.blocked || 0); world.labFlash = 1; world.labFlashC = bad ? '#F59E0B' : '#22C55E';
+      const parts = [`${d.passed || 0} passed`]; if (d.failed) parts.push(`${d.failed} failed`); if (d.blocked) parts.push(`${d.blocked} blocked`);
+      popup(13.55, 9.55, 110, parts.join(' · '), bad ? '#F59E0B' : '#22C55E', true);
+      const eng = bots.automation_engineer;
+      if (eng.at === 'lab' || eng.mode === 'lab') { eng.mode = 'walk'; eng.say = ''; eng.goto('seat').then(() => { if (eng.mode === 'walk') eng.mode = 'idle'; }); }
+      const ex = bots.execution; ex.mode = 'walk'; ex.say = 'Collecting the results'; ex.tone = 'work'; await ex.goto('lab'); pick(ex, 'RESULTS'); await sleep(0.5);
+      await ex.goto('seat'); ex.doc = null; ex.mode = 'idle'; ex.say = e.text; ex.tone = bad ? 'warn' : 'ok'; await sleep(0.8); return;
+    }
+    case 'REPAIR': {
+      const eng = bots.automation_engineer; const ok = d.status === 'REPAIRED';
+      eng.say = e.text; eng.tone = ok ? 'ok' : 'bad'; eng.mood = ok ? 'happy' : 'sad'; if (ok) { pick(eng, 'FIX'); eng.jump(1); }
+      await sleep(1.2); eng.mood = 'neutral'; return;
+    }
+  }
+}
+async function scan(b, ok, label) {
+  const v = world.val; v.busy = true; v.result = null; v.doc = label || b.doc || 'DRAFT'; b.doc = null; v.docT = 0;
+  const steps = 26; for (let i = 0; i <= steps; i++) { v.docT = i / steps; await sleep(1.5 / steps); }
+  v.busy = false; v.result = ok ? 'ok' : 'bad'; popup(8.0, 7.7, 96, ok ? '✓ PASSED' : '✗ SENT BACK', ok ? '#22C55E' : '#EF4444', true);
+  await sleep(0.4); b.doc = v.doc; v.doc = null; setTimeout(() => { if (!v.busy) v.result = null; }, 1800);
+}
+async function party() {
+  for (const id of AG) { const b = bots[id]; b.arms = 'up'; b.mood = 'happy'; b.jump(3); confetti(b.x, b.y, 80, 18); }
+  you.wave = 2.5; await sleep(2.2); for (const id of AG) bots[id].arms = 'down';
+}
+const STICKY = new Set(['work', 'coffee', 'await', 'lab', 'validate', 'blocked', 'failed', 'ready']);
+const INSTANT = new Set(['BROWSER', 'DISCOVERY', 'ARTIFACT', 'RESUMED']);
+function instantEvent(e) {
+  const b = bots[e.agent];
+  if ((e.kind === 'BROWSER' || e.kind === 'DISCOVERY') && b) { b.say = e.text; b.tone = 'work'; b.browse = {path: (e.d && e.d.path) || '', t: T}; }
+}
+async function pump() {
+  if (playing) return; playing = true;
+  while (queue.length) {
+    AUTO = replaying ? 1 : queue.length > 6 ? 4 : queue.length > 2 ? 2.5 : queue.length > 0 ? 1.5 : 1;
+    const e = queue.shift(); addFeed(e, true);
+    if (INSTANT.has(e.kind)) { instantEvent(e); continue; }
+    nowStory = e; renderHud();
+    try { await story(e); } catch (err) { console.error(err); }
+    for (const id of AG) { const b = bots[id]; if (b.say && !b.sayUntil && !STICKY.has(b.mode)) b.sayUntil = T + 3.5; }
+  }
+  AUTO = 1; playing = false; nowStory = null;
+  if (replaying) { replaying = false; document.getElementById('replay').setAttribute('aria-pressed', 'false'); renderFeed(); }
+  reconcile(false); renderHud();
+}
+
+// =============================================================================================== HUD
+const AG_LABEL = a => (scene && scene.names && scene.names[a]) || {reviewer: 'You', validation: 'Validation', lab: 'Test lab', system: 'System'}[a] || a;
+let feedItems = [], nowStory = null;          // nowStory: the event the crew is acting out right now (the HUD waits for them)
+function addFeed(e, animate) { feedItems.unshift(e); feedItems = feedItems.slice(0, 5); renderFeedList(); }
+function renderFeed() { feedItems = (scene ? scene.events.slice(-5).reverse() : []); renderFeedList(); }
+function renderFeedList() {
+  const ul = document.getElementById('feed'); ul.innerHTML = '';
+  for (const e of feedItems) {
+    const li = document.createElement('li'), i = document.createElement('i'), t = document.createElement('time'), s = document.createElement('span');
+    i.style.background = COLOR[e.agent] || '#64748B'; t.textContent = (e.t || '').slice(0, 5); s.textContent = e.text; li.title = AG_LABEL(e.agent) + ': ' + e.text;
+    li.append(i, t, s); ul.append(li);
+  }
+  if (!feedItems.length) { const li = document.createElement('li'); li.textContent = 'Nothing recorded in this session yet.'; ul.append(li); }
+}
+function renderHud() {
+  const s = scene; if (!s) return;
+  document.getElementById('sess').textContent = s.session.name || 'Live crew';
+  const pill = document.getElementById('pill'), g = s.gate;
+  let cls = 'idle', label = 'Idle';
+  const acting = playing && nowStory;
+  if (acting) { cls = 'live'; label = replaying ? 'Replaying this session' : 'Live · agents working'; }
+  else if (s.status === 'COMPLETED') { cls = 'done'; label = 'Cycle complete'; }
+  else if (s.status === 'FAILED' || (g && g.action === 'review' && /BLOCKED/.test(s.status))) { cls = 'bad'; label = s.status === 'FAILED' ? 'Technical problem' : 'Blocked'; }
+  else if (s.busy) { cls = 'live'; label = 'Live · agents working'; }
+  else if (g) { cls = 'wait'; label = g.action === 'run' ? 'Ready to continue' : 'Waiting for you'; }
+  pill.className = 'pill ' + cls; pill.querySelector('span').textContent = label;
+  const tr = document.getElementById('tr'); tr.innerHTML = '';
+  const K = [['cases', 'Test cases'], ['scripts', 'Scripts'], ['passed', 'Passed'], ['repairs', 'Repairs'], ['defects', 'Defects']];
+  for (const [k, n] of K) if (s.kpis[k] !== undefined) { const d = document.createElement('div'); d.className = 'kpi' + (k === 'defects' && s.kpis[k] !== '0' ? ' bad' : ''); const sp = document.createElement('span'); sp.textContent = n; const b = document.createElement('b'); b.textContent = s.kpis[k]; d.append(sp, b); tr.append(d); }
+  const bl = document.getElementById('bl'); bl.innerHTML = '';
+  const card = document.createElement('div'); card.className = 'card';
+  const small = document.createElement('small'), p = document.createElement('p');
+  if (acting) { small.textContent = replaying ? 'Replay' : 'Now'; p.textContent = (nowStory.agent === 'reviewer' ? '' : AG_LABEL(nowStory.agent) + ': ') + nowStory.text; card.append(small, p); }
+  else if (g) {
+    card.classList.add(g.action === 'resume' || /BLOCKED/.test(s.status) ? 'bad' : 'turn');
+    small.textContent = g.action === 'run' ? 'Next step' : g.action === 'resume' ? 'Needs attention' : 'Your turn';
+    p.textContent = g.text; card.append(small, p);
+    const btn = document.createElement('button'); btn.className = 'btn';
+    btn.textContent = g.action === 'run' ? 'Run next steps ▶' : g.action === 'resume' ? 'Resume ▶' : 'Open ' + g.page + ' →';
+    btn.onclick = () => ST.value({action: g.action === 'review' ? 'page' : g.action, page: g.page, n: Date.now()});
+    if (g.action !== '' && !(g.action === 'resume' && s.busy)) card.append(btn);
+  } else { small.textContent = s.busy ? 'Now' : 'Status'; p.textContent = s.headline; card.append(small, p); }
+  bl.append(card);
+  const live = document.getElementById('live'); if (!acting && live.textContent !== s.headline) live.textContent = s.headline;
+  cv.setAttribute('aria-label', 'Live studio of the AI testing crew. ' + s.headline);
+}
+
+// =============================================================================================== render callback from Streamlit
+function onRender(args, theme) {
+  const s = args.scene; if (!s) return;
+  if (theme && theme.base) setTheme(theme.base === 'dark');
+  const first = !booted || (sessionId !== null && s.session.id !== sessionId);
+  const prevStatus = scene ? scene.status : null;
+  scene = s; world.names = s.names || {};
+  if (first) {
+    booted = true; sessionId = s.session.id; queue = []; replaying = false; seen = s.events.length ? s.events[s.events.length - 1].id : 0;
+    reconcile(true); renderFeed();
+  } else {
+    const fresh = s.events.filter(e => e.id > seen);
+    if (fresh.length) { seen = fresh[fresh.length - 1].id; if (!replaying) { queue.push(...fresh); pump(); } }
+    else if (!playing) reconcile(false);
+    if (prevStatus !== 'COMPLETED' && s.status === 'COMPLETED' && !fresh.some(e => e.kind === 'DECISION')) party();
+  }
+  renderHud(); resize();
+}
+// replay the recorded events of this session from the start
+document.getElementById('replay').onclick = () => {
+  if (!scene || !scene.events.length || replaying) return;
+  replaying = true; document.getElementById('replay').setAttribute('aria-pressed', 'true'); queue = [];
+  for (const id of AG) { const b = bots[id]; apply(id, {mode: 'idle', say: '', doc: ''}, true); }
+  world.phases = ['current', 'todo', 'todo', 'todo', 'todo', 'todo']; world.shelf = []; world.tiles = []; world.labRunning = false;
+  you.say = ''; feedItems = []; renderFeedList();
+  queue.push(...scene.events); if (SPEED === 1) setSpeed(2); pump();
+};
+function setSpeed(v) { SPEED = v; const b = document.getElementById('speed'); b.textContent = v + '×'; b.setAttribute('aria-label', 'Playback speed ' + v + ' times'); }
+document.getElementById('speed').onclick = () => setSpeed(SPEED === 1 ? 2 : SPEED === 2 ? 4 : 1);
+
+// =============================================================================================== interaction
+const tip = document.getElementById('tip');
+function pointer(ev) {
+  const r = cv.getBoundingClientRect(), x = (ev.clientX - r.left) / r.width * W, y = (ev.clientY - r.top) / r.height * H;
+  for (const id of AG) { const b = bots[id], [bx, by] = b.base(); if (Math.abs(x - bx) < 18 && y < by + 4 && y > by - 78) return {kind: 'agent', id, name: AG_LABEL(id), info: (scene && scene.roles[id]) || '', state: b.say}; }
+  { const [hx, hy] = you.base(); if (Math.abs(x - hx) < 18 && y < hy + 4 && y > hy - 64) return {kind: 'review', name: 'You (reviewer)', info: 'Every gate waits for your decision', state: you.say}; }
+  for (const p of props) if (p.hit) { const [px, py] = iso(p.hit.at[0], p.hit.at[1], p.hit.at[2]); if (Math.abs(x - px) < 42 && Math.abs(y - py) < 34) return Object.assign({}, p.hit); }
+  return null;
+}
+cv.addEventListener('mousemove', ev => {
+  const h = pointer(ev); cv.style.cursor = h ? 'pointer' : 'default';
+  if (!h) { tip.style.opacity = 0; return; }
+  tip.innerHTML = ''; const b = document.createElement('b'); b.textContent = h.name; const s = document.createElement('span'); s.textContent = h.state || h.info; tip.append(b, s);
+  if (h.core) { s.textContent = ((scene && scene.model) || 'AI model') + (modelBusy() ? ' · busy, agents are waiting' : modelInUse() ? ' · in use right now' : ' · idle'); const s2 = document.createElement('span'); s2.textContent = 'Only the four AI agents call it. Validation, the test runner and your gates do not.'; tip.append(s2); }
+  if (h.state && h.info) { const s2 = document.createElement('span'); s2.textContent = h.info; tip.append(s2); }
+  const r = cv.getBoundingClientRect(); tip.style.left = Math.min(r.width - 270, ev.clientX - r.left + 14) + 'px'; tip.style.top = (ev.clientY - r.top + 14) + 'px'; tip.style.opacity = 1;
+});
+cv.addEventListener('mouseleave', () => { tip.style.opacity = 0; });
+cv.addEventListener('click', ev => {
+  const h = pointer(ev); if (!h) return;
+  if (h.kind === 'agent') ST.value({action: 'agent', agent: h.id, n: Date.now()});
+  else if (h.kind === 'review') ST.value({action: 'page', page: (scene && scene.gate && scene.gate.page) || 'Dashboard', n: Date.now()});
+  else if (h.kind === 'page' && h.page) ST.value({action: 'page', page: h.page, n: Date.now()});
+  else if (h.kind === 'validation') ST.value({action: 'validation', n: Date.now()});
+});
+
+// =============================================================================================== main loop
+function frame(now) {
+  const dt = Math.min(0.05, (now - (frame.last || now)) / 1000); frame.last = now;
+  const sdt = dt * rate(); T += dt;
+  for (let i = timers.length - 1; i >= 0; i--) { timers[i].left -= sdt; if (timers[i].left <= 0) { const t = timers.splice(i, 1)[0]; t.r(); } }
+  for (const id of AG) bots[id].update(sdt); you.update(sdt);
+  world.archiveGlow = Math.max(0, world.archiveGlow - dt * 0.8); world.labFlash = Math.max(0, world.labFlash - dt * 1.2);
+  if (P) draw(dt);
+  requestAnimationFrame(frame);
+}
+function draw(dt) {
+  ctx.setTransform(SC, 0, 0, SC, 0, 0); ctx.clearRect(0, 0, W, H);
+  drawFloor();
+  const items = props.map(p => ({key: p.key, draw: p.draw}));
+  for (const id of AG) items.push({key: bots[id].key(), draw: () => bots[id].draw()});
+  items.push({key: you.key(), draw: () => you.draw()});
+  items.sort((a, b) => a.key - b.key); for (const it of items) it.draw();
+  // UI layer: model beams, bubbles, labels, particles
+  beams();
+  bubble(you, you.say, you.tone, 78);
+  if (you.alert) { const [x, y] = you.base(), a = 0.6 + 0.4 * Math.sin(T * 6); ctx.save(); ctx.globalAlpha = a; glow('#F59E0B', 12); ctx.fillStyle = '#F59E0B';
+    ctx.beginPath(); ctx.arc(x, y - 86, 10, 0, 7); ctx.fill(); noGlow(); text('!', x, y - 85.5, 14, '#fff', 900); ctx.restore(); }
+  for (const id of AG) { const b = bots[id], working = b.mode === 'work' && b.at === 'seat' && !b.walking; bubble(b, b.say, b.tone, (working ? 132 : 92) + (AG.indexOf(id) % 2) * 24);
+    if (b.walking || b.hoverName) { const [x, y] = b.base(); text(AG_LABEL(id), x, y + 12, 10, P.muted, 700); } }
+  drawFx(dt);
+}
+function bubble(o, s, tone, z) {
+  if (!s || o.bub < 0.03) return;
+  const [x, y0] = o.base(), y = y0 - z - (o.hop || 0);
+  ctx.save(); ctx.globalAlpha = Math.min(1, o.bub);
+  const txt = fit(s, 170, 12, 600), w = ctx.measureText(txt).width + 20, h = 24;
+  const bg = {warn: dark ? '#422006' : '#FFFBEB', bad: dark ? '#450A0A' : '#FEF2F2', ok: dark ? '#052E16' : '#ECFDF5', work: dark ? '#0F172A' : '#FFFFFF'}[tone] || (dark ? '#0F172A' : '#FFFFFF');
+  const bd = {warn: '#F59E0B', bad: '#EF4444', ok: '#22C55E', work: COLOR[o.id] || '#94A3B8'}[tone] || (dark ? '#334155' : '#CBD5E1');
+  const bx = Math.max(6, Math.min(W - w - 6, x - w / 2));
+  ctx.shadowColor = 'rgba(15,23,42,.12)'; ctx.shadowBlur = 8; ctx.fillStyle = bg; rr(bx, y - h, w, h, 9); ctx.fill(); ctx.shadowBlur = 0;
+  ctx.strokeStyle = bd; ctx.lineWidth = 1.3; rr(bx, y - h, w, h, 9); ctx.stroke();
+  ctx.fillStyle = bg; ctx.beginPath(); ctx.moveTo(x - 5, y - 0.5); ctx.lineTo(x, y + 6); ctx.lineTo(x + 5, y - 0.5); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(x - 5, y); ctx.lineTo(x, y + 6); ctx.lineTo(x + 5, y); ctx.stroke();
+  text(txt, bx + w / 2, y - h / 2 + 0.5, 12, P.text, 600);
+  ctx.restore();
+}
+function drawFx(dt) {
+  for (let i = fx.length - 1; i >= 0; i--) {
+    const p = fx[i]; p.life -= dt * (p.k === 'd' ? 1.1 * rate() : 1);
+    if (p.life <= 0) { if (p.k === 'd' && p.done) p.done(); fx.splice(i, 1); continue; }
+    ctx.save();
+    if (p.k === 'c') { p.vy += 420 * dt; p.x += p.vx * dt; p.y += p.vy * dt; p.r += p.vr * dt; ctx.globalAlpha = Math.min(1, p.life); ctx.translate(p.x, p.y); ctx.rotate(p.r); ctx.fillStyle = p.c; ctx.fillRect(-3, -1.5, 6, 3); }
+    else if (p.k === 't') { const up = (1.8 - p.life) * 22; ctx.globalAlpha = Math.min(1, p.life * 1.5); const sz = p.big ? 15 : 18;
+      ctx.font = `800 ${sz}px "Source Sans Pro",Inter,system-ui,sans-serif`; const w = ctx.measureText(p.s).width + 16;
+      if (p.big) { ctx.fillStyle = dark ? 'rgba(2,6,23,.75)' : 'rgba(255,255,255,.9)'; rr(p.x - w / 2, p.y - up - 13, w, 26, 13); ctx.fill(); ctx.strokeStyle = p.c; ctx.lineWidth = 1.5; ctx.stroke(); }
+      text(p.s, p.x, p.y - up, sz, p.c, 800); }
+    else if (p.k === 's') { const a = Math.min(1, p.life * 1.6), s = 1 + Math.max(0, p.life - 1.3) * 2; ctx.globalAlpha = a; ctx.translate(p.x, p.y - 30); ctx.rotate(-0.18); ctx.scale(s, s);
+      ctx.strokeStyle = p.c; ctx.lineWidth = 3; ctx.font = '900 20px "Source Sans Pro",Inter,system-ui,sans-serif'; const w = ctx.measureText(p.s).width + 18; rr(-w / 2, -16, w, 32, 5); ctx.stroke(); text(p.s, 0, 1, 20, p.c, 900); }
+    else if (p.k === 'd') { p.t = 1 - p.life; const k = Math.min(1, p.t), x = p.from[0] + (p.to[0] - p.from[0]) * k, y = p.from[1] + (p.to[1] - p.from[1]) * k - Math.sin(k * Math.PI) * 70; drawDoc(x, y, p.label, 1.1); }
+    ctx.restore();
+  }
+}
+
+buildProps(); resize(); renderFeedList(); requestAnimationFrame(frame); ST.ready();
+</script>
+</body>
+</html>

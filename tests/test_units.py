@@ -330,7 +330,7 @@ def test_agent_identities_and_task_registry():
     for name in AgentName:
         spec = agent_spec(name)
         assert spec["role"] and spec["goal"] and spec["allow_delegation"] is False and "Core instructions" in full_backstory(spec)
-    assert len(TASKS) == 9
+    assert len(TASKS) == 10
     for t in TASKS.values():
         assert t.description.count("{payload}") == 1 and "<untrusted_data>" in t.description
         assert not re.findall(r"\{[A-Za-z_][A-Za-z0-9_\-]*\}", t.description.replace("{payload}", "")), t.name   # CrewAI would try to interpolate these

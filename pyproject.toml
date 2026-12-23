@@ -35,7 +35,7 @@ stlc = "stlc.cli.main:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-stlc = ["agents/agents.yaml", "services/reporting/*.j2"]
+stlc = ["agents/agents.yaml", "services/reporting/*.j2", "ui/studio/*.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -43,5 +43,8 @@ pythonpath = ["src", "tests"]
 markers = ["integration: needs a real cloud LLM and a real target app (skipped by default)"]
 
 [tool.ruff]
-line-length = 110
+line-length = 160                         # the code base uses long lines on purpose; nothing enforces it
 target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E9", "F", "B", "PERF102", "PLW1510"]      # rules that point at probable bugs, not at style

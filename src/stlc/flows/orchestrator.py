@@ -6,16 +6,23 @@ import shutil
 import sys
 import threading
 import traceback
+from collections.abc import Callable
 from datetime import datetime
 
 from ..agents.protocol import AgentError
 from ..config.llm import llm_ready, llm_status_message
 from ..config.logs import configure_logging, release_log_file
 from ..config.settings import SPEC_MAX_CLARIFICATION_CYCLES, SPEC_MAX_REFINEMENTS
+from ..database.store import now_iso
 from ..domain import models as m
 from ..domain.enums import Decision, Gate, WorkflowStatus as S
 from ..services import traceability as tr
-from ..services.reporting.exporters import export_all
+from ..services.automation.export import suite_zip
+from ..services.execution.regression import RegressionError
+from ..services.execution.runner import RunnerError
+from ..services.ingestion.ai_reader import to_result
+from ..services.ingestion.parsers import ParseResult
+from ..services.reporting.exporters import existing_export, export_all
 from . import engine
 from .context import Context
 from .steps import PhaseSteps
@@ -79,6 +86,23 @@ class Orchestrator:
         if self.ctx.store.running_job():
             raise WorkflowError("A background job is running; wait until it finishes.")
 
+    # ------------------------------------------------------------------ requirement files
+    def read_with_ai(self, parsed: ParseResult) -> ParseResult:
+        """Let the QA Lead sort a file the rules cannot follow. Nothing is stored: the person compares the result with the file and adds it."""
+        if not self.ai_ready():
+            raise WorkflowError(self.llm_message())
+        if not parsed.text.strip():
+            raise WorkflowError("There is no text to read in this file.")
+        self._ensure_idle()
+        try:
+            found = self.ctx.gateway.extract_requirements(parsed.text)
+        except AgentError as e:
+            raise WorkflowError(str(e)) from e
+        out = to_result(found, parsed)
+        self.ctx.store.audit("REQUIREMENTS_READ_WITH_AI", details={"file": parsed.source.filename, "requirements": len(out.items),
+                                                                   "criteria": sum(len(i.acceptance_criteria) for i in out.items)})
+        return out
+
     # ------------------------------------------------------------------ human actions
     def confirm_baseline(self, reviewer: str, stakeholder_review_confirmed: bool, force: bool = False) -> m.WorkflowState:
         c, st = self.ctx, self.state()
@@ -107,6 +131,8 @@ class Orchestrator:
         if not c.store.answer_clarification(open_req[-1]["id"], response.strip()):
             return st                                         # already answered (double click)
         c.store.audit("CLARIFICATION_ANSWERED", actor=reviewer, details={"id": open_req[-1]["id"]})
+        c.store.activity("DECISION", "reviewer", f"{reviewer} answered the QA Lead's questions", gate="CLARIFICATION", decision="ANSWERED",
+                         reviewer=reviewer)
         st = st.model_copy(update={"clarification_cycles": st.clarification_cycles + 1})
         return c.store.set_workflow(st.model_copy(update={"status": S.REQUIREMENTS_REASSESSMENT, "message": "Reassessing with your answers (the single reassessment)."}))
 
@@ -116,7 +142,11 @@ class Orchestrator:
         with self.ctx.store.tx():
             st = self._decide_in_tx(gate, ref, decision, reviewer, comments)
         if st.status == S.COMPLETED and gate == Gate.PHASE_4 and decision == Decision.APPROVED:
-            self.export_reports()
+            try:
+                self.export_reports()
+            except Exception as e:     # noqa: BLE001 - the approval is already recorded; a full disk must not make it look refused
+                log.error("report export failed: %s", traceback.format_exc())
+                self.ctx.store.audit("REPORT_EXPORT_FAILED", details={"error": f"{type(e).__name__}: {str(e)[:200]}"})
         return self.state()
 
     def _decide_in_tx(self, gate: Gate, ref: m.ArtifactRef, decision: Decision, reviewer: str, comments: str) -> m.WorkflowState:
@@ -158,6 +188,7 @@ class Orchestrator:
             st.pending_feedback[gate.value] = guidance.strip()
             st.pending_feedback[gate.value + "_source"] = "human"
         c.store.audit("MANUAL_RETRY", actor=reviewer, gate=gate.value, details={"guidance": guidance[:300]})
+        c.store.activity("DECISION", "reviewer", f"{reviewer} asked for another attempt", gate=gate.value, decision="RETRY", reviewer=reviewer)
         return c.store.set_workflow(st.model_copy(update={"status": RETRY_TARGET[gate], "message": "Retrying this phase at your request."}))
 
     def regenerate_automation(self, guidance: str, reviewer: str = "user") -> m.WorkflowState:
@@ -182,6 +213,7 @@ class Orchestrator:
             raise WorkflowError("Nothing to resume.")
         self._ensure_idle()
         c.store.audit("RESUMED", details={"from": st.failed_from.value})
+        c.store.activity("RESUMED", "system", "Resumed after a technical problem", status=st.failed_from.value)
         return c.store.set_workflow(st.model_copy(update={"status": st.failed_from, "failed_from": None, "last_error": "", "message": "Resuming."}))
 
     # ------------------------------------------------------------------ testing sessions
@@ -268,8 +300,8 @@ class Orchestrator:
                 return self.steps._fail(self.state(), st.status, "The workflow did not progress (routing guard).")
         return self.steps._fail(self.state(), self.state().status, "Step limit reached (routing guard).")
 
-    def _run_job(self, job: int) -> None:
-        """Run advance() for a claimed job, sending a heartbeat so other processes see it is alive."""
+    def _run_job(self, job: int, work: Callable[[], object] | None = None) -> None:
+        """Run `work` (default: advance()) for a claimed job, sending a heartbeat so other processes see it is alive."""
         stop = threading.Event()
 
         def beat() -> None:
@@ -281,13 +313,45 @@ class Orchestrator:
         threading.Thread(target=beat, name=f"stlc-job-{job}-heartbeat", daemon=True).start()
         err = ""
         try:
-            self.advance()
+            (work or self.advance)()
+        except (RegressionError, RunnerError) as e:       # expected refusals: the message is for the user
+            err = str(e)
         except Exception as e:     # noqa: BLE001
             err = f"{type(e).__name__}: {e}"
             log.error("background job failed: %s", traceback.format_exc())
         finally:
             stop.set()
             self.ctx.store.finish_job(job, "FAILED" if err else "DONE", err)
+
+    # ------------------------------------------------------------------ regression runs and the suite as files
+    def start_regression(self, outcome: m.ArtifactRef, selection: str, requested_by: str, background: bool = True) -> int:
+        """Run an approved suite again. Pressing the button (or the command) is the authorisation; it is recorded with the person's name."""
+        c = self.ctx
+        c.runner.check_authorised(c.project.get())                     # refuse now, not from inside a background job
+        if not c.regression.select(outcome, selection):
+            raise RegressionError("No test matches this selection." + (" Every test passed last time." if selection == "not_passed" else ""))
+        job = c.store.start_job("regression")
+        if job is None:
+            raise WorkflowError("A background job is running; wait until it finishes.")
+
+        def work() -> None:
+            c.regression.run(outcome, selection, c.project.get(), requested_by)
+        if background:
+            threading.Thread(target=self._run_job, args=(job, work), name=f"stlc-job-{job}", daemon=True).start()
+        else:
+            self._run_job(job, work)
+        return job
+
+    def suite_zip(self, ref: m.ArtifactRef | None = None) -> tuple[str, bytes]:
+        """-> (file name, zip) of the approved scripts. After an approved run that is the version whose results were approved."""
+        c, st = self.ctx, self.state()
+        if ref is None:
+            outcome = c.store.load(st.outcome) if st.outcome and c.store.is_approved(Gate.PHASE_3, st.outcome) else None
+            rec = c.store.get_artifact(outcome.automation_id, outcome.final_automation_version) if outcome else None
+            ref = rec.ref if rec else st.approved_automation
+        if ref is None:
+            raise WorkflowError("There are no approved scripts yet. Approve the automation package first.")
+        return f"{ref.artifact_id}_v{ref.version}.zip", suite_zip(c.store, c.automation, ref, now_iso()[:10])
 
     def start_background(self, kind: str = "advance") -> int | None:
         """Long AI/execution work runs in a daemon thread; the UI polls the persisted status. Returns job id or None if busy."""
@@ -306,8 +370,10 @@ class Orchestrator:
         return job
 
     # ------------------------------------------------------------------ exports
-    def export_reports(self):
+    def export_reports(self, reuse: bool = False):
+        """Write the report files. reuse=True returns the files of an earlier export while they are still up to date."""
         st = self.state()
         if not st.report:
             raise WorkflowError("There is no closure report yet.")
-        return export_all(self.ctx.store, self.ctx.settings, st.report)
+        done = existing_export(self.ctx.store, self.ctx.settings, st.report) if reuse else None
+        return done or export_all(self.ctx.store, self.ctx.settings, st.report)

@@ -56,6 +56,7 @@ class ArtifactType(str, Enum):
     EXECUTION_OUTCOME = "EXECUTION_OUTCOME"
     CLOSURE_REPORT = "CLOSURE_REPORT"
     QA_ASSESSMENT = "QA_ASSESSMENT"
+    REGRESSION_REPORT = "REGRESSION_REPORT"
 
 
 class Priority(str, Enum):
@@ -151,6 +152,16 @@ class RunPurpose(str, Enum):
     INITIAL = "INITIAL"
     VERIFICATION = "VERIFICATION"
     POST_REPAIR = "POST_REPAIR"
+    REGRESSION = "REGRESSION"
+
+
+class RegressionChange(str, Enum):
+    NEWLY_FAILING = "NEWLY_FAILING"
+    STILL_FAILING = "STILL_FAILING"
+    FIXED = "FIXED"                      # failed before, passes now
+    NOW_PASSING = "NOW_PASSING"          # had no usable result before, passes now
+    STILL_PASSING = "STILL_PASSING"
+    INCONCLUSIVE = "INCONCLUSIVE"        # blocked, skipped or unstable: says nothing about the application
 
 
 class LinkType(str, Enum):
@@ -189,6 +200,7 @@ PREFIX = {
     ArtifactType.REQUIREMENTS_BASELINE: "BL", ArtifactType.READINESS_REPORT: "RDY", ArtifactType.TEST_PLAN: "TP",
     ArtifactType.TEST_DESIGN: "TD", ArtifactType.AUTOMATION_PACKAGE: "AUT", ArtifactType.EXECUTION_RUN: "RUN",
     ArtifactType.EXECUTION_OUTCOME: "EXO", ArtifactType.CLOSURE_REPORT: "RPT", ArtifactType.QA_ASSESSMENT: "QAA",
+    ArtifactType.REGRESSION_REPORT: "REG",
 }
 GATE_ARTIFACT = {
     Gate.BASELINE: ArtifactType.REQUIREMENTS_BASELINE, Gate.PHASE_1: ArtifactType.TEST_PLAN,

@@ -34,8 +34,9 @@ MODEL_BY_TYPE: dict[ArtifactType, type[BaseModel]] = {
     ArtifactType.EXECUTION_OUTCOME: m.ExecutionOutcome,
     ArtifactType.CLOSURE_REPORT: m.TestClosureReport,
     ArtifactType.QA_ASSESSMENT: m.QAPhaseAssessment,
+    ArtifactType.REGRESSION_REPORT: m.RegressionReport,
 }
-ID_FIELD = {ArtifactType.EXECUTION_RUN: "run_id", ArtifactType.CLOSURE_REPORT: "report_id"}
+ID_FIELD = {ArtifactType.EXECUTION_RUN: "run_id", ArtifactType.CLOSURE_REPORT: "report_id", ArtifactType.REGRESSION_REPORT: "regression_id"}
 
 
 class StaleApprovalError(Exception):
@@ -59,6 +60,12 @@ def _iso_ago(seconds: int) -> str:
 
 def canonical_json(obj: Any) -> str:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def id_key(display_id: str) -> tuple:
+    """Sort key for display IDs: RUN-999 comes before RUN-1000 (plain text order puts it after)."""
+    prefix, _, number = display_id.rpartition("-")
+    return (prefix, int(number)) if number.isdigit() else (display_id, 0)
 
 
 def content_hash(obj: Any) -> str:
@@ -118,6 +125,8 @@ CREATE TABLE IF NOT EXISTS jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT
   owner TEXT NOT NULL, started_at TEXT NOT NULL, finished_at TEXT, error TEXT, heartbeat TEXT);
 CREATE TABLE IF NOT EXISTS sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, started_at TEXT NOT NULL,
   started_by TEXT NOT NULL, ended_at TEXT, ended_by TEXT, end_status TEXT, summary_json TEXT);
+CREATE TABLE IF NOT EXISTS activity (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, session_id INTEGER NOT NULL,
+  agent TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, details_json TEXT NOT NULL);
 CREATE TRIGGER IF NOT EXISTS artifacts_no_update BEFORE UPDATE ON artifacts BEGIN SELECT RAISE(ABORT, 'artifacts are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS artifacts_no_delete BEFORE DELETE ON artifacts BEGIN SELECT RAISE(ABORT, 'artifacts are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS approvals_no_update BEFORE UPDATE ON approvals BEGIN SELECT RAISE(ABORT, 'approvals are immutable'); END;
@@ -242,6 +251,7 @@ class Store:
             c.execute("INSERT INTO artifacts(uid, display_id, type, version, content_json, content_hash, created_at, created_by) "
                       "VALUES (?,?,?,?,?,?,?,?)",
                       (uuid.uuid4().hex, did, atype.value, version, canonical_json(content), digest, now_iso(), created_by))
+        self.activity("ARTIFACT", created_by, f"{did} v{version} saved", type=atype.value, id=did, version=version)
         return m.ArtifactRef(artifact_id=did, version=version, content_hash=digest)
 
     def _record(self, row: sqlite3.Row) -> ArtifactRecord:
@@ -265,10 +275,15 @@ class Store:
     def list_artifacts(self, atype: ArtifactType | None = None) -> list[ArtifactRecord]:
         with self._read() as c:
             if atype:
-                rows = c.execute("SELECT * FROM artifacts WHERE type = ? ORDER BY display_id, version", (atype.value,)).fetchall()
+                rows = c.execute("SELECT * FROM artifacts WHERE type = ? ORDER BY length(display_id), display_id, version", (atype.value,)).fetchall()
             else:
-                rows = c.execute("SELECT * FROM artifacts ORDER BY created_at, display_id, version").fetchall()
+                rows = c.execute("SELECT * FROM artifacts ORDER BY created_at, length(display_id), display_id, version").fetchall()
         return [self._record(r) for r in rows]
+
+    def artifact_versions(self, display_id: str) -> list[int]:
+        """Version numbers only, newest first: the dashboard asks for them on every refresh, so no content is loaded."""
+        with self._read() as c:
+            return [r["version"] for r in c.execute("SELECT version FROM artifacts WHERE display_id = ? ORDER BY version DESC", (display_id,)).fetchall()]
 
     def verify_artifact_hash(self, display_id: str, version: int) -> bool:
         rec = self.get_artifact(display_id, version)
@@ -309,7 +324,7 @@ class Store:
 
     def list_approvals(self) -> list[m.ApprovalRecord]:
         with self._read() as c:
-            rows = c.execute("SELECT * FROM approvals ORDER BY created_at, display_id").fetchall()
+            rows = c.execute("SELECT * FROM approvals ORDER BY created_at, length(display_id), display_id").fetchall()
         return [self._approval(r) for r in rows]
 
     def is_approved(self, gate: Gate, ref: m.ArtifactRef) -> bool:
@@ -340,10 +355,33 @@ class Store:
                       (now_iso(), event_type, actor, gate, json.dumps(details or {}, default=str)))
 
     def audit_events(self, limit: int = 200) -> list[dict]:
+        """Newest first. limit=-1 returns the complete log."""
         with self._read() as c:
             rows = c.execute("SELECT * FROM audit ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
         return [{"id": r["id"], "ts": r["ts"], "event": r["event_type"], "actor": r["actor"], "gate": r["gate"],
                  "details": json.loads(r["details_json"])} for r in rows]
+
+    # ------------------------------------------------------------------ live activity (drives the dashboard studio)
+    def activity(self, kind: str, agent: str = "", text: str = "", **details: Any) -> None:
+        """Record what an agent/desk is doing right now ("who is doing what"), for the live studio on the dashboard.
+        Unlike the audit log this is presentation data: best effort, so a failure here never breaks the workflow."""
+        try:
+            with self.tx() as c:
+                row = c.execute("SELECT id FROM sessions WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1").fetchone()
+                c.execute("INSERT INTO activity(ts, session_id, agent, kind, text, details_json) VALUES (?,?,?,?,?,?)",
+                          (now_iso(), row["id"] if row else 0, agent, kind, text[:300], json.dumps(details, default=str)[:4000]))
+        except sqlite3.Error:
+            pass
+
+    def activity_events(self, limit: int = 60, session_id: int | None = None) -> list[dict]:
+        """The latest `limit` activity events of a session (default: the open one), oldest first."""
+        with self._read() as c:
+            if session_id is None:
+                row = c.execute("SELECT id FROM sessions WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1").fetchone()
+                session_id = row["id"] if row else 0
+            rows = c.execute("SELECT * FROM activity WHERE session_id = ? ORDER BY id DESC LIMIT ?", (session_id, limit)).fetchall()
+        return [{"id": r["id"], "ts": r["ts"], "agent": r["agent"], "kind": r["kind"], "text": r["text"],
+                 "details": json.loads(r["details_json"])} for r in reversed(rows)]
 
     # ------------------------------------------------------------------ workflow
     def get_workflow(self) -> m.WorkflowState:
@@ -390,7 +428,7 @@ class Store:
 
     def results_for_test_case(self, test_case_id: str) -> list[dict]:
         with self._read() as c:
-            rows = c.execute("SELECT * FROM test_results WHERE test_case_id = ? ORDER BY run_id", (test_case_id,)).fetchall()
+            rows = c.execute("SELECT * FROM test_results WHERE test_case_id = ? ORDER BY length(run_id), run_id", (test_case_id,)).fetchall()
         return [dict(r) for r in rows]
 
     def save_repair(self, request: m.RepairRequest, result: m.AutomationRepairResult | None = None) -> None:
@@ -405,9 +443,9 @@ class Store:
     def list_repairs(self, test_case_id: str | None = None) -> list[dict]:
         with self._read() as c:
             if test_case_id:
-                rows = c.execute("SELECT * FROM repairs WHERE test_case_id = ? ORDER BY display_id", (test_case_id,)).fetchall()
+                rows = c.execute("SELECT * FROM repairs WHERE test_case_id = ? ORDER BY length(display_id), display_id", (test_case_id,)).fetchall()
             else:
-                rows = c.execute("SELECT * FROM repairs ORDER BY display_id").fetchall()
+                rows = c.execute("SELECT * FROM repairs ORDER BY length(display_id), display_id").fetchall()
         return [dict(r) for r in rows]
 
     # ------------------------------------------------------------------ background jobs (long operations)
@@ -509,5 +547,5 @@ class Store:
             out["artifacts"].append({"id": a.display_id, "type": a.type.value, "version": a.version, "hash": a.content_hash,
                                      "created_at": a.created_at, "content": a.content})
         out["approvals"] = [a.model_dump(mode="json") for a in self.list_approvals()]
-        out["audit"] = self.audit_events(10_000)
+        out["audit"] = self.audit_events(-1)
         return out

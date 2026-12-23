@@ -7,7 +7,7 @@ from conftest import approve, execute_all, reject, run_to_execution_gate
 from stlc.config.settings import parse_dotenv
 from stlc.database.store import BOOT_TOKEN, Store, now_iso
 from stlc.domain import models as m
-from stlc.domain.enums import ArtifactType, ExecutionHealth as H, Gate, TestOutcome as O, WorkflowStatus as S
+from stlc.domain.enums import ExecutionHealth as H, Gate, TestOutcome as O, WorkflowStatus as S
 from stlc.services.execution.classifier import Classification
 from stlc.services.execution.loop import evidence_belongs_to, index_raw_results, pick_worst
 from stlc.services.execution.runner import RawResult, parse_junit

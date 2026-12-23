@@ -8,6 +8,8 @@ from ..config.settings import Settings
 from ..database.store import Store
 from ..services.approvals import ApprovalService
 from ..services.automation.package import AutomationService
+from ..services.execution.loop import ExecutionLoop
+from ..services.execution.regression import RegressionService
 from ..services.execution.runner import RestrictedRunner
 from ..services.project import ProjectService
 from ..services.reporting.closure import ClosureService
@@ -25,6 +27,7 @@ class Context:
     automation: AutomationService
     closure: ClosureService
     approvals: ApprovalService
+    regression: RegressionService
 
     @classmethod
     def build(cls, settings: Settings, gateway=None, runner: RestrictedRunner | None = None, store: Store | None = None, lazy_gateway: bool = True) -> "Context":
@@ -36,5 +39,7 @@ class Context:
         if gateway is None and lazy_gateway:
             from ..agents.gateway import CrewAIGateway      # no crewai import happens until the first AI call
             gateway = CrewAIGateway(settings, store)
-        return cls(settings, store, gateway, runner or RestrictedRunner(settings), ProjectService(store, settings),
-                   RequirementsService(store), automation, ClosureService(store), ApprovalService(store))
+        runner = runner or RestrictedRunner(settings)
+        regression = RegressionService(store, ExecutionLoop(store, settings, automation, runner, None))
+        return cls(settings, store, gateway, runner, ProjectService(store, settings),
+                   RequirementsService(store), automation, ClosureService(store), ApprovalService(store), regression)

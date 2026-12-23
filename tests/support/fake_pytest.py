@@ -15,13 +15,15 @@ nodes = [a for a in args if "::" in a]
 cwd = Path.cwd()
 state_file = cwd.parents[2] / "fake_state.json"
 state = json.loads(state_file.read_text()) if state_file.exists() else {}
+override_file = cwd.parents[2] / "fake_override.json"          # {function: kind}: how the "application" behaves NOW, whatever the script says
+override = json.loads(override_file.read_text()) if override_file.exists() else {}
 cases, failures = [], 0
 for node in nodes:
     rel, func = node.split("::")
     text = (cwd / rel).read_text()
     chunk = next((c for c in re.split(r"(?m)^(?=@pytest\.mark\.testcase)", text) if re.search(rf"def {func}\(", c)), "")
     mk = re.search(r"# FAKE: (\w+)", chunk)
-    kind = mk.group(1) if mk else "pass"
+    kind = override.get(func, mk.group(1) if mk else "pass")
     classname = rel[:-3].replace("/", ".")
     body, outcome = "", "passed"
     if kind == "assert_fail":

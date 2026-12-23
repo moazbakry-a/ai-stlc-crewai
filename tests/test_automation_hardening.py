@@ -153,7 +153,7 @@ def test_logged_in_page_works_where_get_by_label_password_fails(tmp_path):
             '    expect(logged_in_page.get_by_role("heading", name="Dashboard")).to_be_visible()\n')
         env = {"PATH": "/usr/bin:/bin", "HOME": str(Path.home()), "STLC_TEST_USERNAME": app.user, "STLC_TEST_PASSWORD": "pw-123456"}
         proc = subprocess.run([sys.executable, "-m", "pytest", "-q", f"--base-url={app.url}", "-rA"], cwd=tmp_path, env=env,
-                              capture_output=True, text=True, timeout=180)
+                              capture_output=True, text=True, timeout=180, check=False)
         out = proc.stdout + proc.stderr
         assert "PASSED tests/test_login.py::test_fixture_login" in out, out[-3000:]
         assert "FAILED tests/test_login.py::test_ai_guessed_login" in out and "strict mode violation" in out, out[-3000:]
@@ -162,7 +162,7 @@ def test_logged_in_page_works_where_get_by_label_password_fails(tmp_path):
             'from playwright.sync_api import expect\n\ndef test_wrong_password_is_reported(logged_in_page):\n    pass\n')
         env["STLC_TEST_PASSWORD"] = "wrong-password"
         proc = subprocess.run([sys.executable, "-m", "pytest", "-q", f"--base-url={app.url}", "-rA"], cwd=tmp_path, env=env,
-                              capture_output=True, text=True, timeout=180)
+                              capture_output=True, text=True, timeout=180, check=False)
         assert "STLC_LOGIN_FAILED" in proc.stdout + proc.stderr
     finally:
         app.close()
@@ -201,8 +201,40 @@ def test_failing_api_test_leaves_its_real_http_exchanges_as_evidence(tmp_path):
             'def test_list(api_client):\n    r = api_client.post("/login", json={"title": "x"})\n    assert r.json() == []\n')
         ev = tmp_path / "evidence"
         env = {"PATH": "/usr/bin:/bin", "HOME": str(Path.home()), "STLC_API_BASE_URL": app.url, "STLC_EVIDENCE_DIR": str(ev)}
-        subprocess.run([sys.executable, "-m", "pytest", "-q"], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
+        subprocess.run([sys.executable, "-m", "pytest", "-q"], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120, check=False)
         log = (ev / "test-list.http.txt").read_text()
         assert f"POST {app.url}/login" in log and '"title"' in log and "-> 303" in log
     finally:
         app.close()
+
+
+# ---------------------------------------------------------------- classifier truth table (reviewer-supplied cases L01-L12)
+CLASSIFIER_CASES = [
+    ("L01", "TimeoutError", 'playwright._impl._errors.TimeoutError: Locator.click: Timeout 30000ms exceeded.\nwaiting for locator("#add-tsk-btn")', O.BLOCKED, H.AUTOMATION_SCRIPT_ERROR),
+    ("L02", "AssertionError", "assert 500 == 200", O.FAILED, H.OK),
+    ("L03", "NameError", "NameError: name 'base_url' is not defined", O.BLOCKED, H.AUTOMATION_SCRIPT_ERROR),
+    ("L04", "Error", "playwright._impl._errors.Error: net::ERR_CONNECTION_REFUSED at http://localhost:3456/login", O.BLOCKED, H.ENVIRONMENT_ERROR),
+    ("L05", "Error", 'playwright._impl._errors.Error: strict mode violation: locator("button") resolved to 4 elements', O.BLOCKED, H.AUTOMATION_SCRIPT_ERROR),
+    ("L06", "AssertionError", "assert 'Task created' in 'Task not saved'", O.FAILED, H.OK),
+    ("L07", "ModuleNotFoundError", "ModuleNotFoundError: No module named 'pytest_playwright'", O.BLOCKED, H.ENVIRONMENT_ERROR),
+    ("L08", "AssertionError", "assert 3 == 2", O.FAILED, H.OK),
+    ("L09", "TimeoutError", 'playwright._impl._errors.TimeoutError: Page.goto: Timeout 30000ms exceeded.\nnavigating to "http://localhost:3456/"', O.BLOCKED, H.ENVIRONMENT_ERROR),
+    ("L10", "AssertionError", "assert 403 == 200", O.BLOCKED, H.TEST_DATA_ERROR),
+    ("L11", "Error", "playwright._impl._errors.Error: Element is not attached to the DOM", O.BLOCKED, H.AUTOMATION_SCRIPT_ERROR),
+    ("L12", "AssertionError", "assert 'Buy milk' == 'buy milk'", O.FAILED, H.OK),
+]
+
+
+@pytest.mark.parametrize("cid,err_type,text,outcome,health", CLASSIFIER_CASES, ids=[c[0] for c in CLASSIFIER_CASES])
+def test_classifier_truth_table(cid, err_type, text, outcome, health):
+    r = classify("failed", err_type, text.splitlines()[0], "E   " + text.replace("\n", "\nE   "))
+    assert (r.outcome, r.health) == (outcome, health), r.summary
+    assert r.eligible_for_repair == (health == H.AUTOMATION_SCRIPT_ERROR)
+
+
+def test_detached_element_is_rerun_and_missing_test_module_stays_a_script_error():
+    assert classify("failed", "Error", "Error: Element is not attached to the DOM", "").verify_by_rerun   # timing: confirm by rerun first
+    r = classify("failed", "ModuleNotFoundError", "ModuleNotFoundError: No module named 'helpers'", "")
+    assert (r.health, r.eligible_for_repair) == (H.AUTOMATION_SCRIPT_ERROR, True)                      # the TEST imports a missing module
+    r = classify("failed", "ModuleNotFoundError", "ModuleNotFoundError: No module named 'playwright.sync_api'", "")
+    assert r.health == H.ENVIRONMENT_ERROR
