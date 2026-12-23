@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ...config.settings import Settings
-from ...database.store import Store
+from ...database.store import Store, id_key
 from ...domain import models as m
 from ...domain.enums import ArtifactType, ExecutionHealth as H, RepairStatus, RunPurpose, TestOutcome as O
 from ..automation.grounding import api_context_text
@@ -112,6 +112,8 @@ class ExecutionLoop:
         nodes = sorted({f"{f}::{fn}" for tc in tcs for f, fn, _ in tc_nodes.get(tc, [])})
         run_id = self.store.next_id("RUN")
         run_dir = self.settings.artifacts_dir / "execution" / run_id
+        kind = {RunPurpose.INITIAL: "running", RunPurpose.POST_REPAIR: "re-running repaired", RunPurpose.REGRESSION: "regression run of"}.get(purpose, "re-checking")
+        self.store.activity("LAB_RUN", "lab", f"{run_id}: {kind} {len(tcs)} test(s)", run=run_id, purpose=purpose.value, tests=list(tcs))
         rr: RunnerResult = self.runner.run(self.automation.workspace_of(pkg), pkg, nodes, run_dir, cfg)
         raw_by, by_fn = index_raw_results(rr.results)
         out: dict[str, tuple[Classification, m.TestExecutionResult, RawResult | None]] = {}
@@ -148,6 +150,10 @@ class ExecutionLoop:
         self.store.save_results(run_id, results)
         self.store.add_links(tr.run_links(report))
         self.store.audit("EXECUTION_RUN_RECORDED", details={"run": run_id, "purpose": purpose.value, "tests": len(tcs)})
+        t = report.totals
+        self.store.activity("LAB_RESULT", "lab", f"{run_id}: {t.passed} passed, {t.failed} failed, {t.blocked} blocked", run=run_id,
+                            purpose=purpose.value, results={r.test_case_id: r.status.value for r in results},
+                            passed=t.passed, failed=t.failed, blocked=t.blocked)
         return out
 
     def _settle(self, ref, pkg, first: dict, cfg, force_verify: set[str] = frozenset()) -> dict[str, tuple[Classification, m.TestExecutionResult, RawResult | None]]:
@@ -183,7 +189,7 @@ class ExecutionLoop:
             raise RunnerError(f"Package files changed since validation/approval: {bad}")
         self._asked = set()
         ref, cur = approved_ref, pkg
-        selected = sorted(self._tc_nodes(pkg))
+        selected = sorted(self._tc_nodes(pkg), key=id_key)
         run_ids_before = {a.display_id for a in self.store.list_artifacts(ArtifactType.EXECUTION_RUN)}
         first = self._run_tests(ref, cur, selected, RunPurpose.INITIAL, 1, cfg)
         settled = self._settle(ref, cur, first, cfg)
@@ -223,6 +229,8 @@ class ExecutionLoop:
                         repair_request_id=req.repair_request_id, status=RepairStatus.UNRESOLVED, root_cause="repair agent unavailable",
                         change_summary=str(e)[:300], repair_attempt_number=req.attempt_number), None, None, False
                 self.store.save_repair(req, result)
+                self.store.activity("REPAIR", "automation_engineer", f"{', '.join(group)}: repair {result.status.value.lower().replace('_', ' ')}",
+                                    tests=list(group), status=result.status.value, version=result.new_package_version)
                 for member in group:                # one shared repair, one history entry per test it covers
                     entry = m.RepairHistoryEntry(repair_request_id=req.repair_request_id, test_case_id=member, attempt_number=req.attempt_number,
                                                  status=result.status, summary=result.change_summary or result.root_cause,
@@ -346,7 +354,7 @@ class ExecutionLoop:
                                                 evidence_paths=r.evidence_paths))
                 if r.execution_health in (H.ENVIRONMENT_ERROR, H.TEST_DATA_ERROR):
                     env.append(f"{r.test_case_id}: {r.error_summary}")
-        run_ids = sorted(a.display_id for a in self.store.list_artifacts(ArtifactType.EXECUTION_RUN) if a.display_id not in run_ids_before)
+        run_ids = [a.display_id for a in self.store.list_artifacts(ArtifactType.EXECUTION_RUN) if a.display_id not in run_ids_before]
         outcome = m.ExecutionOutcome(
             automation_id=approved_ref.artifact_id, approved_automation_version=approved_ref.version, final_automation_version=final_ref.version,
             run_ids=run_ids, final_results=results, totals=tr.totals_from(results, selected), repair_history=history, unresolved_issues=issues,

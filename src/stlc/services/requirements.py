@@ -1,6 +1,9 @@
 """Requirement draft -> confirmed immutable baseline. Stable REQ/AC IDs; edits create a NEW baseline version."""
 from __future__ import annotations
 
+import re
+from difflib import SequenceMatcher
+
 from ..database.store import Store, now_iso
 from ..domain import models as m
 from ..domain.enums import ArtifactType, Decision, Gate
@@ -9,6 +12,38 @@ from .ingestion.parsers import ParseResult, RequirementItem
 from .validation.validators import validate_baseline
 
 DRAFT_KEY = "requirements_draft"
+
+
+def match_criteria(old: list[m.AcceptanceCriterion], lines: list[str]) -> list[m.AcceptanceCriterion | None]:
+    """For each edited line, the criterion it was before (None: a new one). An ID must stay with its MEANING: matching by position alone
+    would, after deleting the first line, hand every ID to the next criterion and point existing test cases at the wrong one."""
+    def norm(t: str) -> str:
+        return re.sub(r"\W+", " ", t.casefold()).strip()
+
+    def similarity(a: str, b: str) -> float:
+        short, long = sorted((norm(a), norm(b)), key=len)
+        if " " in short and short in long:                             # detail was added or taken away: "logout works" -> "logout works within 2 seconds"
+            return 1.0
+        return SequenceMatcher(None, short, long).ratio()
+    out: list[m.AcceptanceCriterion | None] = [None] * len(lines)
+    free = list(old)
+    for i, line in enumerate(lines):                                   # 1. unchanged text
+        hit = next((a for a in free if norm(a.text) == norm(line)), None)
+        if hit is not None:
+            out[i] = hit
+            free.remove(hit)
+    pairs = sorted(((similarity(a.text, lines[i]), -i, a) for i in range(len(lines)) if out[i] is None for a in free),
+                   key=lambda p: p[:2], reverse=True)
+    for ratio, neg_i, a in pairs:                                      # 2. reworded text: the most similar pairs first
+        if ratio >= 0.6 and out[-neg_i] is None and a in free:
+            out[-neg_i] = a
+            free.remove(a)
+    if len(lines) >= len(old):                                         # 3. rewritten in place: no line was removed, same position
+        for i, a in enumerate(old):
+            if out[i] is None and a in free:
+                out[i] = a
+                free.remove(a)
+    return out
 
 
 class RequirementsService:
@@ -46,21 +81,22 @@ class RequirementsService:
         return [r.id for r in new]
 
     def add_parsed(self, parsed: ParseResult) -> list[str]:
-        """Importing the identical file twice is a no-op (same SHA-256) so a retry never duplicates requirements."""
+        """Importing the identical file twice is a no-op (same SHA-256) so a retry never duplicates requirements. Once everything that
+        came from the file was removed from the draft, it can be imported again."""
         if any(s.file_hash == parsed.source.file_hash for s in self.get_draft().sources):
             return []
         return self.add_items(parsed.items, parsed.source, parsed.openapi_summary)
 
     def update_from_text(self, requirement_id: str, title: str, description: str, priority: str, notes: str, ac_lines: list[str]) -> None:
-        """Edit a draft requirement; existing AC IDs are kept in order, new lines get new IDs (IDs stay stable across edits)."""
+        """Edit a draft requirement. Each AC keeps its ID when its line is moved or reworded; new lines get new IDs."""
         d = self.get_draft()
         for r in d.requirements:
             if r.id != requirement_id:
                 continue
             lines = [l.strip() for l in ac_lines if l.strip()]
-            old = r.acceptance_criteria
-            r.acceptance_criteria = [m.AcceptanceCriterion(id=old[i].id if i < len(old) else self.store.next_id("AC"), text=t, testable=old[i].testable if i < len(old) else True)
-                                     for i, t in enumerate(lines)]
+            before = match_criteria(r.acceptance_criteria, lines)
+            r.acceptance_criteria = [old.model_copy(update={"text": t}) if old else m.AcceptanceCriterion(id=self.store.next_id("AC"), text=t)
+                                     for t, old in zip(lines, before, strict=True)]
             r.title, r.description, r.notes, r.priority = title.strip(), description.strip(), notes.strip(), m.Priority(priority)
         self.save_draft(d)
 
@@ -72,7 +108,10 @@ class RequirementsService:
 
     def remove(self, requirement_id: str) -> None:
         d = self.get_draft()
+        gone = next((r for r in d.requirements if r.id == requirement_id), None)
         d.requirements = [r for r in d.requirements if r.id != requirement_id]
+        if gone and gone.source and all(r.source is None or r.source.file_hash != gone.source.file_hash for r in d.requirements):
+            d.sources = [s for s in d.sources if s.file_hash != gone.source.file_hash]
         self.save_draft(d)
 
     def update(self, requirement: m.Requirement) -> None:
@@ -96,4 +135,6 @@ class RequirementsService:
         self.store.add_links(tr.baseline_links(saved))
         self.store.record_approval(Gate.BASELINE, ref, Decision.APPROVED, reviewer, "Requirements baseline confirmed by the user")
         self.store.audit("BASELINE_CONFIRMED", actor=reviewer, gate=Gate.BASELINE.value, details=ref.model_dump())
+        self.store.activity("DECISION", "reviewer", f"{reviewer} confirmed requirements {ref.artifact_id} v{ref.version}",
+                            gate=Gate.BASELINE.value, decision=Decision.APPROVED.value, artifact=ref.artifact_id, version=ref.version, reviewer=reviewer)
         return ref, v

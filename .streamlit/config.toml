@@ -1,13 +1,25 @@
+# Light and dark themes. The app follows the computer's setting by default; anyone can switch
+# (top-right menu > Settings > Theme) and Streamlit remembers the choice in that browser.
 [theme]
-base = "light"
+font = "sans serif"
+
+[theme.light]
 primaryColor = "#4F46E5"
 backgroundColor = "#F8FAFC"
 secondaryBackgroundColor = "#FFFFFF"
 textColor = "#0F172A"
-font = "sans serif"
+
+[theme.dark]
+primaryColor = "#6366F1"
+backgroundColor = "#0B1120"
+secondaryBackgroundColor = "#151D31"
+textColor = "#E2E8F0"
+borderColor = "#3B4A66"
+linkColor = "#A5B4FC"
 
 [client]
-toolbarMode = "minimal"
+# "viewer" keeps developer options hidden but shows the menu with the theme selector
+toolbarMode = "viewer"
 
 [browser]
 gatherUsageStats = false

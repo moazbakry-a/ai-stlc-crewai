@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import os
 import platform
 import sys
 from pathlib import Path
@@ -30,6 +31,18 @@ def cmd_init(a) -> int:
     return 0
 
 
+def browsers_dir() -> Path:
+    """Where `playwright install` puts browsers on this system (the same rules as Playwright's own)."""
+    custom = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "")
+    if custom and custom != "0":
+        return Path(custom)
+    if sys.platform == "win32":
+        return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "ms-playwright"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Caches" / "ms-playwright"
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "ms-playwright"
+
+
 def cmd_doctor(a) -> int:
     s = Settings.load()
     bad = 0
@@ -41,10 +54,13 @@ def cmd_doctor(a) -> int:
         except ImportError:
             print(f"  [MISSING] {mod}   ->  pip install -e .")
             bad += 1
-    browsers = Path.home() / ".cache" / "ms-playwright"
-    print("  [ok]      Playwright browsers found" if browsers.exists() else "  [MISSING] Playwright browsers   ->  playwright install chromium")
-    print(llm_status_message(s))
-    bad += bool(llm_config_problems(s)) and 0     # missing LLM config disables AI generation only; not a hard failure
+    browsers = browsers_dir()
+    if any(browsers.glob("chromium-*")) or any(browsers.glob("chromium_headless_shell-*")):
+        print("  [ok]      Playwright Chromium found")
+    else:
+        print(f"  [MISSING] Playwright Chromium (looked in {browsers})   ->  playwright install chromium")
+        bad += 1
+    print(llm_status_message(s))                  # missing LLM settings disable AI generation only: not counted as a failure
     try:
         from ..flows.context import Context
         ctx = Context.build(s)
@@ -98,8 +114,23 @@ def cmd_import(a) -> int:
     except (UnsupportedInput, OSError) as e:
         print("Cannot import:", e)
         return 1
+    if a.ai:
+        try:
+            parsed = _orch(ctx).read_with_ai(parsed)
+        except WorkflowError as e:
+            print("Cannot read it with AI:", e)
+            return 1
     for w in parsed.warnings:
         print("warning:", w)
+    if a.preview:
+        for it in parsed.items:
+            print(f"\n{it.title}  [{it.priority.value}]" + ("" if it.acceptance_criteria else "  (no acceptance criteria)"))
+            for c in it.acceptance_criteria:
+                print("  -", c)
+        for t in parsed.skipped:
+            print("\nnot taken as a requirement:" if t is parsed.skipped[0] else "", t[:160], sep="\n  " if t is parsed.skipped[0] else "  ")
+        print(f"\n{len(parsed.items)} requirement(s), {sum(len(i.acceptance_criteria) for i in parsed.items)} acceptance criteria. Nothing was stored.")
+        return 0
     ids = ctx.requirements.add_parsed(parsed)
     print(f"Added {len(ids)} requirement(s) to the draft: {', '.join(ids)}")
     if a.confirm:
@@ -191,6 +222,53 @@ def cmd_export(a) -> int:
     return 0
 
 
+def cmd_regression(a) -> int:
+    """Exit code: 0 every selected test passed, 1 at least one failed, 2 it could not run or some results are inconclusive."""
+    from ..flows.orchestrator import WorkflowError
+    from ..services.execution.regression import RegressionError
+    from ..services.execution.runner import RunnerError
+    orch = _orch()
+    suites = orch.ctx.regression.approved_suites()
+    if not suites:
+        print("There is no approved suite yet: approve an execution outcome first.")
+        return 2
+    try:
+        orch.start_regression(suites[0], a.select, a.reviewer, background=False)
+    except (RegressionError, RunnerError, WorkflowError) as e:
+        print("Not run:", e)
+        return 2
+    job = orch.ctx.store.last_job() or {}
+    if job.get("status") != "DONE":
+        print("The run stopped:", job.get("error"))
+        return 2
+    rep = orch.ctx.regression.history(suites[0])[-1]
+    print(f"{rep.regression_id}: {rep.automation_id} v{rep.automation_version} against {rep.target}")
+    for c in rep.changes:
+        print(f"  {c.test_case_id:10s} {c.before or '-':9s} -> {c.after:9s} {c.change.value.replace('_', ' ').lower()}")
+    t = rep.totals
+    print(f"{t.passed} passed, {t.failed} failed, {t.blocked} blocked, {t.unstable} unstable, {t.skipped} skipped, {t.not_run} not run")
+    return 1 if t.failed else 0 if t.passed == len(rep.selected_test_ids) else 2
+
+
+def cmd_export_suite(a) -> int:
+    from ..flows.orchestrator import WorkflowError
+    from ..services.automation.export import ExportError
+    try:
+        name, data = _orch().suite_zip()
+    except (WorkflowError, ExportError) as e:
+        print(e)
+        return 1
+    dest = Path(a.dest or name)
+    dest = dest / name if dest.is_dir() else dest
+    if dest.exists() and not a.force:
+        print(f"{dest} already exists; pass --force to replace it.")
+        return 1
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(data)
+    print(f"Wrote {dest} ({len(data):,} bytes). Unpack it and follow its README.md.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="stlc", description="AI-powered STLC (CrewAI) - helper commands. UI: streamlit run app.py")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -201,6 +279,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("status", help="show the current workflow state").set_defaults(fn=cmd_status)
     i = sub.add_parser("import-requirements", help="parse a requirements file into the draft")
     i.add_argument("file")
+    i.add_argument("--preview", action="store_true", help="only show what is recognised; store nothing")
+    i.add_argument("--ai", action="store_true", help="let the configured AI model read free text; every criterion is checked against the file")
     i.add_argument("--confirm", action="store_true", help="also confirm the draft as a baseline")
     i.add_argument("--stakeholder-reviewed", action="store_true", help="declare that a stakeholder reviewed/approved these requirements")
     i.add_argument("--reviewer", default="cli-user")
@@ -225,6 +305,14 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("dest", nargs="?")
     b.set_defaults(fn=cmd_backup)
     sub.add_parser("export-report", help="(re)export the closure report files").set_defaults(fn=cmd_export)
+    rg = sub.add_parser("regression", help="run the latest approved suite again and compare (no AI); exit code 1 when a test fails")
+    rg.add_argument("--select", choices=["all", "not_passed", "candidates"], default="all")
+    rg.add_argument("--reviewer", default="cli-user")
+    rg.set_defaults(fn=cmd_regression)
+    ex = sub.add_parser("export-suite", help="write the approved scripts as a standalone pytest project (zip)")
+    ex.add_argument("dest", nargs="?", help="file or folder; default: <package>.zip here")
+    ex.add_argument("--force", action="store_true", help="replace an existing file")
+    ex.set_defaults(fn=cmd_export_suite)
     args = p.parse_args(argv)
     return int(args.fn(args))
 

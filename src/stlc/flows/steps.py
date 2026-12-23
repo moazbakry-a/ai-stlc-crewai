@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import time
+from urllib.parse import urlparse
 
 from ..agents.protocol import AgentError
 from ..domain import models as m
@@ -15,6 +16,25 @@ from ..services.design import normalize_design
 from ..services.execution.loop import ExecutionLoop
 from ..services.validation import validators as V
 from . import engine
+
+
+GATE_ITEM = {Gate.PHASE_1: "The test plan", Gate.PHASE_2: "The test design", Gate.PHASE_3_PRE_EXEC: "The scripts",
+             Gate.PHASE_3: "The execution outcome", Gate.PHASE_4: "The closure report"}
+_BROWSER_VERB = {"navigate": "Opening", "snapshot": "Reading", "find": "Checking locators on", "navigation": "Looking at the menus of",
+                 "open": "Opening a menu on", "start": "Starting the browser on"}
+
+
+def _path_of(entry: dict) -> str:
+    url = entry.get("url") or str(entry.get("args", {}).get("path", ""))
+    path = urlparse(url).path if "://" in url else url
+    return (path or "/")[:60]
+
+
+def browser_activity_text(entry: dict) -> str:
+    """One short line for the live studio, e.g. 'Checking locators on /projects'."""
+    if entry.get("error"):
+        return f"Browser: {str(entry['error'])[:80]}"
+    return f"{_BROWSER_VERB.get(entry.get('cmd', ''), 'Inspecting')} {_path_of(entry)}"
 
 
 class PhaseSteps:
@@ -89,6 +109,13 @@ class PhaseSteps:
         used = st.validation_retries.get(gate.value, 0)
         nxt, consumed = engine.after_validation(gate, v.has_blocker, used)
         st = st.model_copy(update={"last_validation": v})
+        result = "sent_back" if consumed else ("blocked" if v.has_blocker else "passed")
+        what = GATE_ITEM.get(gate, "The draft")
+        text = {"passed": f"{what} passed every check" + (f" ({len(v.warnings)} warning(s))" if v.warnings else ""),
+                "sent_back": f"{what} sent back for one automatic fix: {len(v.blockers)} blocker(s)",
+                "blocked": f"{what} still has {len(v.blockers)} blocker(s): needs you"}[result]
+        self.ctx.store.activity("VALIDATION", "validation", text, gate=gate.value, result=result, blockers=len(v.blockers),
+                                warnings=len(v.warnings), first=(v.blockers[0].message[:160] if v.blockers else ""))
         if consumed:
             st.validation_retries[gate.value] = used + 1
             st.pending_feedback[gate.value] = "Automated validation found blockers:\n- " + "\n- ".join(f.message for f in v.blockers)
@@ -179,6 +206,8 @@ class PhaseSteps:
         api = api_context_text(c.store, cfg, design.baseline_id, design.baseline_version, keywords=words)
         if api:
             parts.append("API CONTEXT (use these exact methods, paths and body fields; * = required):\n" + api)
+        if cfg.web_base_url:
+            c.store.activity("DISCOVERY", "automation_engineer", "Taking snapshots of the live app")
         ui, err = run_discovery(cfg, c.settings)
         if ui:
             parts.append("LIVE UI SNAPSHOTS (read-only, captured from the target just now; copy labels/placeholders/roles from here):\n" + ui)
@@ -197,6 +226,9 @@ class PhaseSteps:
         grounding = self._grounding(design, cands, cfg)
         folder = c.settings.artifacts_dir / "automation" / "inspections" / time.strftime("%Y%m%dT%H%M%S")
         browser, why = open_session_for(cfg, c.settings, design, cands, folder)
+        if browser is not None:
+            browser.listener = lambda e: c.store.activity("BROWSER", "automation_engineer", browser_activity_text(e), cmd=e["cmd"],
+                                                          path=_path_of(e), error=bool(e["error"]))
         if why:
             c.store.audit("BROWSER_SESSION_UNAVAILABLE", details={"reason": why[:300]})
         try:

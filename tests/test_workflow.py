@@ -3,6 +3,7 @@ import pytest
 from conftest import approve, execute_all, reject, run_to_execution_gate, start
 from stlc.agents.protocol import AgentError
 from stlc.database.store import StaleApprovalError
+from stlc.flows.orchestrator import WorkflowError
 from stlc.domain.enums import ArtifactType, Decision, Gate, TestOutcome as O, ExecutionHealth as H, WorkflowStatus as S
 from support.fake_gateway import FakeGateway
 
@@ -52,7 +53,7 @@ def test_readiness_one_clarification_one_reassessment_then_stop(make):
     st = orch.advance()
     assert st.status == S.BLOCKED_REQUIREMENTS
     assert gw.calls.count("assess_readiness") == 2               # never a third review
-    with pytest.raises(Exception):
+    with pytest.raises(WorkflowError):
         orch.submit_clarification("another try")                  # no second clarification cycle
 
 
@@ -210,9 +211,8 @@ def test_secrets_are_redacted_from_run_logs(make, monkeypatch):
 def test_new_baseline_starts_new_cycle_and_records_impact(make):
     ctx, orch, gw = make()
     start(ctx, orch)
-    with pytest.raises(Exception):
+    with pytest.raises(WorkflowError):
         orch.confirm_baseline("me", True)                           # mid-cycle without the explicit override
-    draft = ctx.requirements.get_draft()
     ctx.requirements.load_baseline_into_draft(orch.state().baseline)
     d = ctx.requirements.get_draft()
     d.requirements[0].description = "changed"
@@ -269,7 +269,7 @@ def test_regenerate_automation_creates_a_new_version_needing_new_approval(make):
     assert st.status == S.WAITING_FOR_AUTOMATION_EXECUTION_APPROVAL and st.automation.version == 2     # new version: it must be approved again
     assert "Log in first" in gw.feedback_seen["automation"]
     assert not ctx.automation.verify_integrity(ctx.store.get_artifact("AUT-001", 1).model())            # v1 and its runs are preserved
-    with pytest.raises(Exception):
+    with pytest.raises(WorkflowError):
         orch.regenerate_automation("again")                                                              # only from the execution-outcome stage
     approve(orch, Gate.PHASE_3_PRE_EXEC)
     assert orch.advance().status == S.WAITING_FOR_PHASE_3_APPROVAL

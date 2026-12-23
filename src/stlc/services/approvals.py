@@ -39,4 +39,8 @@ class ApprovalService:
         if created:
             self.store.audit("APPROVAL_RECORDED", actor=rec.reviewer, gate=gate.value,
                              details={"approval": rec.approval_id, "decision": decision.value, "artifact": ref.artifact_id, "version": ref.version})
+            verb = "approved" if decision == Decision.APPROVED else "sent back"
+            self.store.activity("DECISION", "reviewer", f"{rec.reviewer} {verb} {ref.artifact_id} v{ref.version}"
+                                + (f": {rec.comments[:120]}" if decision == Decision.REJECTED else ""),
+                                gate=gate.value, decision=decision.value, artifact=ref.artifact_id, version=ref.version, reviewer=rec.reviewer)
         return rec, created

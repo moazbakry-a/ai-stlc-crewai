@@ -3,36 +3,21 @@ from __future__ import annotations
 
 import ast
 import difflib
-import importlib.util
 import re
+import warnings
 from collections import Counter
 from urllib.parse import urlparse
 
 from ...domain import models as m
 from ...domain.enums import ValidationLevel as L
 from ..redaction import find_hardcoded_credentials
+from .assertions import checks_in, module_fixed_names, test_functions
+from .code_policy import check_code_policy, constant_text, import_aliases, resolve
+from .code_policy import dotted as _dotted
 
-ALLOWED_IMPORTS = {"pytest", "playwright", "httpx", "os", "re", "json", "typing", "pathlib", "datetime", "uuid", "time",
-                   "string", "random", "urllib", "base64", "math", "itertools", "collections", "dataclasses"}
-THIRD_PARTY = {"pytest", "playwright", "httpx"}
-FORBIDDEN_CALLS = {"eval", "exec", "compile", "__import__", "open", "input", "breakpoint", "globals", "locals", "getattr", "setattr", "delattr"}
-ALLOWED_OS_ATTRS = {"environ", "getenv"}
-SKIP_NAMES = {"skip", "skipif", "xfail"}
 _URL = re.compile(r"https?://[^\s\"'<>)]+", re.I)
 _NUMERIC_ID = re.compile(r"/\d+(?:[/?#]|$)")
 PROVIDED_FIXTURES = {"page", "env", "api_client", "base_url", "web_base_url", "api_base_url", "cleanup"}
-
-
-def _dotted(node: ast.AST) -> str:
-    parts = []
-    while isinstance(node, ast.Attribute):
-        parts.append(node.attr)
-        node = node.value
-    if isinstance(node, ast.Name):
-        parts.append(node.id)
-    elif isinstance(node, ast.Call):
-        parts.append(_dotted(node.func) + "()")
-    return ".".join(reversed(parts))
 
 
 def extract_function_map(code: str) -> tuple[list[m.FunctionMap], list[str]]:
@@ -53,23 +38,51 @@ def extract_function_map(code: str) -> tuple[list[m.FunctionMap], list[str]]:
     return maps, unmapped
 
 
-def _assertion_signature(fn: ast.AST) -> tuple[int, Counter, Counter]:
-    """(#assertions, matcher-call signature counter, assert-literal signature counter) for one test function."""
-    count, matchers, asserts = 0, Counter(), Counter()
-    for n in ast.walk(fn):
-        if isinstance(n, ast.Assert):
-            count += 1
-            consts = tuple(sorted(repr(c.value) for c in ast.walk(n.test) if isinstance(c, ast.Constant)))
-            ops = tuple(sorted(type(o).__name__ for c in ast.walk(n.test) if isinstance(c, ast.Compare) for o in c.ops))
-            asserts[(consts, ops)] += 1
-        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr.startswith("to_"):
-            count += 1
-            matchers[(n.func.attr, tuple(ast.dump(a) for a in n.args), tuple(ast.dump(k) for k in n.keywords))] += 1
-    return count, matchers, asserts
+def _check_urls(path: str, tree: ast.Module, allowed_hosts: set[str], v: m.ValidationResult) -> None:
+    """Hosts of every URL the file spells out, including one that is put together from fixed parts ("http" + "://x")."""
+    seen: set[tuple[int, str]] = set()
+    for node in ast.walk(tree):
+        text = constant_text(node) if isinstance(node, (ast.Constant, ast.BinOp, ast.JoinedStr)) else None
+        for url in _URL.findall(text or ""):
+            try:
+                host = urlparse(url).hostname or ""
+            except ValueError:
+                host = "?"
+            line = getattr(node, "lineno", 0)
+            if host not in allowed_hosts and (line, host) not in seen:
+                seen.add((line, host))
+                v.add(L.BLOCKER, "CODE_HOST", f"{path}:{line}: URL host '{host}' is not a configured target.", path)
 
 
-def _functions(code: str) -> dict[str, ast.AST]:
-    return {n.name: n for n in ast.parse(code).body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test_")}
+def _check_style(path: str, tree: ast.Module, v: m.ValidationResult) -> None:
+    aliases = import_aliases(tree)[0]
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and (name := resolve(node.func, aliases)).endswith(("time.sleep", "wait_for_timeout")):
+            v.add(L.WARNING, "CODE_SLEEP", f"{path}:{node.lineno}: arbitrary wait '{name}'; prefer web-first assertions.", path)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.startswith(("/", "http")) and _NUMERIC_ID.search(node.value):
+            v.add(L.WARNING, "CODE_HARDCODED_ID", f"{path}:{node.lineno}: hard-coded numeric ID in URL '{node.value[:60]}' - create the resource in the test and use the returned ID.", path)
+        if isinstance(node, ast.FunctionDef) and node.name in PROVIDED_FIXTURES and any("fixture" in _dotted(d.func if isinstance(d, ast.Call) else d) for d in node.decorator_list):
+            v.add(L.WARNING, "CODE_FIXTURE_OVERRIDE", f"{path}:{node.lineno}: redefines the provided fixture '{node.name}'; use the one from conftest.py.", path)
+
+
+def _check_assertions(path: str, tree: ast.Module, v: m.ValidationResult) -> None:
+    """A test must be able to fail. One useless check next to real ones is a warning; a test with nothing else is blocked."""
+    module_names = module_fixed_names(tree)
+    for name, fn in test_functions(tree).items():
+        checks = checks_in(fn, module_names)
+        useless = [c for c in checks if c.strength == 0]
+        if not checks:
+            v.add(L.BLOCKER, "CODE_NO_ASSERTION", f"{path}::{name} contains no assertion.", path)
+        elif len(useless) == len(checks):
+            v.add(L.BLOCKER, "CODE_NO_ASSERTION", f"{path}:{useless[0].line}: {name} can never fail: its only assertion does not count because {useless[0].reason}.", path)
+        else:
+            for c in useless:
+                v.add(L.WARNING, "CODE_USELESS_ASSERTION", f"{path}:{c.line}: this assertion in {name} does not count because {c.reason}.", path)
+            if not any(c.strength == 2 for c in checks):
+                c = next(c for c in checks if c.strength == 1)
+                v.add(L.WARNING, "CODE_CONDITIONAL_ASSERTION", f"{path}:{c.line}: {name} may pass without checking anything: {c.reason}.", path)
+            if all(c.generic for c in checks if c.strength):
+                v.add(L.WARNING, "CODE_GENERIC_ASSERTION", f"{path}:{checks[0].line}: {name} only checks that the page body exists, which is true for every page.", path)
 
 
 def run_static_checks(files: dict[str, str], allowed_hosts: set[str], *, check_installed: bool = True) -> m.ValidationResult:
@@ -79,45 +92,16 @@ def run_static_checks(files: dict[str, str], allowed_hosts: set[str], *, check_i
             v.add(L.BLOCKER, "CODE_PATH", f"{path}: generated tests must live in tests/test_*.py.", path)
             continue
         try:
-            tree = ast.parse(code, filename=path)
-            compile(code, path, "exec")
-        except SyntaxError as e:
-            v.add(L.BLOCKER, "CODE_SYNTAX", f"{path}:{e.lineno}: {e.msg}", path)
+            with warnings.catch_warnings():                    # the checked code's own warnings do not belong in the app's log
+                warnings.simplefilter("ignore")
+                tree = ast.parse(code, filename=path)
+                compile(code, path, "exec")
+        except (SyntaxError, ValueError) as e:                 # ValueError: the text contains a NUL byte
+            v.add(L.BLOCKER, "CODE_SYNTAX", f"{path}:{getattr(e, 'lineno', 0)}: {getattr(e, 'msg', e)}", path)
             continue
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                mods = [a.name for a in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                mods = [node.module or ""] if node.level == 0 else ["."]
-            else:
-                mods = []
-            for mod in mods:
-                top = mod.split(".")[0]
-                if top not in ALLOWED_IMPORTS:
-                    v.add(L.BLOCKER, "CODE_IMPORT", f"{path}:{node.lineno}: import of '{mod}' is not on the allow-list.", path)
-                elif check_installed and top in THIRD_PARTY and importlib.util.find_spec(top) is None:
-                    v.add(L.BLOCKER, "CODE_DEP_MISSING", f"{path}: required package '{top}' is not installed.", path)
-            if isinstance(node, ast.Call):
-                name = _dotted(node.func)
-                if name in FORBIDDEN_CALLS or name.startswith(("subprocess.", "shutil.", "socket.", "sys.")):
-                    v.add(L.BLOCKER, "CODE_FORBIDDEN_CALL", f"{path}:{node.lineno}: call to '{name}' is prohibited.", path)
-                if name.split(".")[0] == "os" and name.split(".")[1:2] and name.split(".")[1] not in ALLOWED_OS_ATTRS:
-                    v.add(L.BLOCKER, "CODE_FORBIDDEN_CALL", f"{path}:{node.lineno}: '{name}' is prohibited (only os.environ/os.getenv).", path)
-                if name in ("time.sleep", "page.wait_for_timeout"):
-                    v.add(L.WARNING, "CODE_SLEEP", f"{path}:{node.lineno}: arbitrary wait '{name}'; prefer web-first assertions.", path)
-                if name.split(".")[-1] in SKIP_NAMES and ("pytest" in name or "mark" in name):
-                    v.add(L.BLOCKER, "CODE_SKIP", f"{path}:{node.lineno}: skipping/xfailing tests is prohibited.", path)
-            if isinstance(node, ast.Attribute) and _dotted(node).split(".")[:2] == ["pytest", "mark"] and node.attr in SKIP_NAMES:
-                v.add(L.BLOCKER, "CODE_SKIP", f"{path}:{node.lineno}: skipping/xfailing tests is prohibited.", path)
-            if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.startswith(("/", "http")) and _NUMERIC_ID.search(node.value):
-                v.add(L.WARNING, "CODE_HARDCODED_ID", f"{path}:{node.lineno}: hard-coded numeric ID in URL '{node.value[:60]}' - create the resource in the test and use the returned ID.", path)
-            if isinstance(node, ast.FunctionDef) and node.name in PROVIDED_FIXTURES and any("fixture" in _dotted(d.func if isinstance(d, ast.Call) else d) for d in node.decorator_list):
-                v.add(L.WARNING, "CODE_FIXTURE_OVERRIDE", f"{path}:{node.lineno}: redefines the provided fixture '{node.name}'; use the one from conftest.py.", path)
-            if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                for url in _URL.findall(node.value):
-                    host = urlparse(url).hostname or ""
-                    if host not in allowed_hosts:
-                        v.add(L.BLOCKER, "CODE_HOST", f"{path}:{node.lineno}: URL host '{host}' is not a configured target.", path)
+        check_code_policy(path, tree, v, check_installed=check_installed)
+        _check_urls(path, tree, allowed_hosts, v)
+        _check_style(path, tree, v)
         for line_no, line in find_hardcoded_credentials(code):
             v.add(L.BLOCKER, "CODE_HARDCODED_CREDENTIAL", f"{path}:{line_no}: hard-coded credential: {line}", path)
         maps, unmapped = extract_function_map(code)
@@ -125,9 +109,7 @@ def run_static_checks(files: dict[str, str], allowed_hosts: set[str], *, check_i
             v.add(L.BLOCKER, "CODE_UNMAPPED_TEST", f"{path}::{fn} has no @pytest.mark.testcase(...) mapping.", path)
         if not maps and not unmapped:
             v.add(L.BLOCKER, "CODE_NO_TESTS", f"{path} contains no test_ functions.", path)
-        for name, fn in _functions(code).items():
-            if _assertion_signature(fn)[0] == 0:
-                v.add(L.BLOCKER, "CODE_NO_ASSERTION", f"{path}::{name} contains no assertion.", path)
+        _check_assertions(path, tree, v)
     return v
 
 
@@ -140,19 +122,25 @@ def diff_guard(old_files: dict[str, str], new_files: dict[str, str]) -> m.Valida
             v.add(L.BLOCKER, "REPAIR_NEW_FILE", f"{path}: a repair may not add new files.", path)
             continue
         try:
-            fo, fn = _functions(old), _functions(new)
-        except SyntaxError:
+            old_tree, new_tree = ast.parse(old), ast.parse(new)
+        except (SyntaxError, ValueError):
             continue   # syntax errors are reported by run_static_checks
+        fo, fn = test_functions(old_tree), test_functions(new_tree)
+        names_o, names_n = module_fixed_names(old_tree), module_fixed_names(new_tree)
         for name in fo:
             if name not in fn:
                 v.add(L.BLOCKER, "REPAIR_TEST_REMOVED", f"{path}::{name} was removed.", path)
                 continue
-            co, mo, ao = _assertion_signature(fo[name])
-            cn, mn, an = _assertion_signature(fn[name])
-            if cn < co:
-                v.add(L.BLOCKER, "REPAIR_ASSERTIONS_REMOVED", f"{path}::{name}: assertions reduced from {co} to {cn}.", path)
-            if mo - mn or ao - an:
+            before, after = checks_in(fo[name], names_o), checks_in(fn[name], names_n)
+            if len(after) < len(before):
+                v.add(L.BLOCKER, "REPAIR_ASSERTIONS_REMOVED", f"{path}::{name}: assertions reduced from {len(before)} to {len(after)}.", path)
+            elif any(sum(c.strength >= s for c in after) < sum(c.strength >= s for c in before) for s in (1, 2)):
+                weak = next((c for c in after if c.strength < 2), None)
+                v.add(L.BLOCKER, "REPAIR_ASSERTION_DISABLED", f"{path}::{name}: an assertion no longer decides the result" + (f" (line {weak.line}: {weak.reason})." if weak else "."), path)
+            if Counter(c.signature for c in before) - Counter(c.signature for c in after):
                 v.add(L.BLOCKER, "REPAIR_ASSERTION_CHANGED", f"{path}::{name}: expected values/matchers of existing assertions were changed.", path)
+            if sum(c.generic for c in after) > sum(c.generic for c in before):
+                v.add(L.BLOCKER, "REPAIR_ASSERTION_GENERIC", f"{path}::{name}: an assertion now only checks the page body, which is true for every page.", path)
         for name in fn:
             if name not in fo:
                 v.add(L.BLOCKER, "REPAIR_TEST_ADDED", f"{path}::{name} is a new test function.", path)

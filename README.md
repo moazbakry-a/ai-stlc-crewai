@@ -12,7 +12,7 @@ requirements ─► readiness gate ─► TEST PLAN ─► TEST DESIGN ─► AU
 * **Streamlit** dashboard for the humans; **SQLite** is the source of truth (immutable, versioned, hash-bound artifacts).
 * Runs on your machine with a **free-tier cloud LLM** (no paid services, no local model; CrewAI telemetry/tracing is switched off through environment defaults).
 
-> **Status.** The offline test-suite runs against the real packages (CrewAI 1.15, Pydantic 2.12, pytest 9, Streamlit 1.67): **92 passed, 1 skipped** (the skipped test needs a real LLM key). See [What was and was not verified](#what-was-and-was-not-verified).
+> **Status.** The offline test-suite runs against the real packages (CrewAI 1.15, Pydantic 2.12, pytest 9, Streamlit 1.67): **376 passed, 1 skipped** (the skipped test needs a real LLM key). See [What was and was not verified](#what-was-and-was-not-verified).
 
 ---
 
@@ -50,16 +50,39 @@ With no key configured the dashboard, settings, requirement editing and stored a
 
 1. **Settings** → enter the web and/or API base URL of an app *you own and are authorised to test*, an environment label (DEV/TEST/STAGING/QA/LOCAL — production is refused), and tick both confirmations.
    Credentials: list only the **names** of environment variables (e.g. `STLC_TEST_USERNAME`); put their values in your shell/`.env`.
-2. **Requirements** → upload `templates/requirements_template.md` (or CSV/XLSX/DOCX/text-PDF/JSON/YAML/OpenAPI), edit, then tick *"reviewed and approved by a stakeholder"* and **Confirm baseline** (immutable; edits later create a new version).
+2. **Requirements** → upload a file or paste text (see [Requirement files](#requirement-files)), check what was recognised, add it to the draft, edit, then tick *"reviewed and approved by a stakeholder"* and **Confirm baseline** (immutable; edits later create a new version).
 3. The QA Lead assesses readiness (five categories only). At most **one** consolidated clarification round and **one** reassessment, then it stops.
 4. **Test Plan → Test Design → Automation**: review each artifact, read the validation findings, **Approve** or **Reject** (rejection needs comments; one AI refinement, then manual correction).
 5. **Automation & Execution**: read the generated scripts. Approving *authorises that exact code (by hash) to run on your machine against your target*. Nothing runs before this click.
 6. Execution runs, failures are classified, eligible script problems get ≤ 2 bounded repair cycles; you approve the outcome.
-7. **Reports & Traceability**: approve the closure report → HTML, PDF, JSON, CSV, XLSX and JUnit files are written to `data/artifacts/reports/…`.
+   Each test that did not pass shows its error, API traffic, page snapshot and screenshots; a reliable failure also has a **defect draft** (steps, expected, actual, evidence) to paste into your tracker.
+7. **Reports & Traceability**: approve the closure report → HTML, PDF, JSON, CSV, XLSX, JUnit and defect (Markdown) files are written to `data/artifacts/reports/…`.
+8. **Regression** (after the outcome is approved): run exactly the approved scripts again, for example on a new build, and see what is newly failing, fixed or unchanged. See below.
 
-CLI helpers: `stlc init | doctor | status | import-requirements FILE [--confirm --stakeholder-reviewed] | advance | approve GATE | new-session [--name N] [--clear-data] | validate | backup | export-report`.
+From version 2 of a plan, design or script package, the page starts with *Changes since version N*, so you review the differences instead of the whole document.
+
+CLI helpers: `stlc init | doctor | status | import-requirements FILE [--preview] [--ai] [--confirm --stakeholder-reviewed] | advance | approve GATE | new-session [--name N] [--clear-data] | validate | backup | export-report | regression [--select all|not_passed|candidates] | export-suite [DEST]`.
+
+### Requirement files
+
+No fixed layout is needed. Supported: Markdown, text, Word, text PDF, HTML, CSV/TSV, Excel, JSON, YAML, Gherkin `.feature`, OpenAPI, or pasted text (up to 2 MB).
+
+* **Requirements** are recognised by headings, bold lines, numbers, IDs (`REQ-1`, `FR-2.1`), labels (`Title:`), user stories, table rows, or "The system shall …" sentences.
+* **Acceptance criteria** may be bullets, numbers, letters, check boxes, plain lines, table cells or Given/When/Then, under any usual label (*Acceptance Criteria*, *AC*, *Conditions of satisfaction*, *Expected result* …) or without one.
+* **You see the result before it is stored:** every requirement with its criteria, what the reader had to assume, requirements without criteria, and the text that was not used. `--preview` does the same on the command line.
+* **Free text** (an e-mail, meeting notes) has no layout to follow. **Read it with AI** sends the text to your configured model, only when you click it. Each criterion is then compared with your file: if the words, a number or a "not" differ, it is left out and listed. Titles are the model's own wording, so check them.
+
+Not supported: scanned PDFs and pictures (no OCR), and old `.doc`/`.xls` files.
 
 A ready-made example input lives in `samples/vikunja/` (requirements for the open-source Vikunja task manager plus its OpenAPI spec — upload the spec under *Settings → API specification*).
+
+### Regression runs and the suite on its own
+
+* **Regression runs use no AI.** They run the script version whose results you approved, after checking its file hashes and your authorisation again. Failures get the same bounded reruns as
+  the first run, nothing is repaired, and the approved outcome and report never change. Each run is stored as `REG-001`, `REG-002`, … with a comparison per test.
+  A blocked, skipped or unstable result is reported as *inconclusive*, never as fixed or broken.
+* **In a pipeline:** `stlc regression` exits with `0` when every selected test passed, `1` when a test failed, `2` when it could not run or some results are inconclusive.
+* **Without this application:** *Download the approved scripts* (or `stlc export-suite`) gives a zip with a plain pytest project: tests, fixtures, README, `.env.example` (names only) and a traceability table.
 
 ### Testing sessions
 
@@ -165,8 +188,12 @@ Immutable `artifacts` (display ID + version + canonical-JSON SHA-256; UPDATE/DEL
 ## 4. Safety model and known limitations (read this)
 
 * **AI-generated code is untrusted.** Before you can approve it: AST static checks (allow-listed imports, no `subprocess`/`os.system`/`eval`/`open`, no skips/xfails, no hard-coded credentials, URL hosts must be the configured targets, every test mapped by `@pytest.mark.testcase`).
+  Names are resolved first, so an alias (`import os as x`) or `getattr` does not get around a rule.
+* **A test must be able to fail.** A test with no real check is a blocker; one whose check can be skipped (`if`, `try/except`) or is always true is flagged for you. A repair may not turn a check off this way either.
+* **Run-time guard.** The app-owned `conftest.py` stops a test that starts a program, connects to a host that is not configured, or writes outside pytest's temporary folder. The test is reported as
+  `BLOCKED` with the reason, also when the script swallowed the error. Packages created before this guard existed keep their old `conftest.py`.
 * The runner uses a **fixed argv list (no shell)**, only node IDs from the approved manifest, a private copy of the package, a minimal environment (only the credential variable *names* you configured), a timeout with process-group kill, and redacts known secrets from logs/JUnit.
-* **It is not a sandbox.** Approved code runs as your OS user. Playwright can reach any host unless you export `STLC_BLOCK_EXTERNAL=1` (aborts browser requests outside the configured hosts; may break apps that load third-party CDNs). Use disposable test accounts and non-production data. Do not point this at systems you do not own.
+* **It is not a sandbox.** Approved code runs as your OS user, and the guard above is a safety net against mistakes, not against determined malicious code. JavaScript inside the browser can reach any host unless you export `STLC_BLOCK_EXTERNAL=1` (aborts browser requests outside the configured hosts; may break apps that load third-party CDNs). Use disposable test accounts and non-production data. Do not point this at systems you do not own.
 * A repair is accepted only if it keeps (or adds to) the assertions, keeps matcher/expected values, keeps the Test Case ID mapping, adds no skip/xfail, adds no file or test. This is an AST heuristic, not a proof.
 * **A reliable assertion failure is reported as FAILED (potential defect), never self-healed.** Ambiguous symptoms (e.g. an `expect` that waits for a missing locator) are reported, not guessed; only action-timeouts, strict-mode violations, NameError/Import/Syntax-type errors etc. are repair-eligible.
 * No OCR (scanned PDFs are refused with guidance). No performance/security/mobile testing. Single local user, one background job at a time. Spreadsheet exports neutralise formula-injection.
@@ -188,7 +215,7 @@ Immutable `artifacts` (display ID + version + canonical-JSON SHA-256; UPDATE/DEL
 | Repaired scripts need their own approval? (spec silent) | Repairs are allowed inside the approved self-healing scope, each as a **new immutable version** with a diff; the approved version is preserved and shown | Matches "bounded self-healing"; you approve the resulting outcome. |
 | 8-format ingestion incl. images/OCR | Text-based formats only | Ambitious; OCR explicitly out of scope. |
 
-Not implemented (out of PoC scope): user accounts/RBAC, parallel jobs, auto-opening PRs/defects in a tracker, a "demo mode" with canned AI output (I did not want fake agent activity in the product).
+Not implemented (out of PoC scope): user accounts/RBAC, parallel jobs, opening PRs/defects in a tracker automatically (defect drafts are text for you to paste), a "demo mode" with canned AI output (I did not want fake agent activity in the product).
 
 ---
 
@@ -199,7 +226,8 @@ the whole workflow end to end through the real CrewAI Flow and the direct path �
 rejection limits, retry) → execution with classification, flaky detection, bounded self-healing, weakened-repair rejection, environment/data errors, timeout kill, redaction, authorisation revocation →
 closure report with deterministic metrics → HTML/PDF/JSON/CSV/XLSX/JUnit exports; parsers, static checks, diff guard, classifier, integrity check, CLI, testing sessions, and every Streamlit page rendered
 with Streamlit's `AppTest` (empty and with a full cycle of data), and the read-only browser inspection with real Chromium against a local fake web app
-(`tests/test_browser_inspection.py`; skipped when Chromium is not installed). `tests/test_regressions.py` covers the bugs found in the pipeline review. Result: **92 passed, 1 skipped.**
+(`tests/test_browser_inspection.py`; skipped when Chromium is not installed). `tests/test_regressions.py` and `tests/test_robustness.py` cover the bugs found in reviews, `tests/test_code_safety.py` the rules for generated code, and
+`tests/test_runtime_guard.py` the run-time guard with real pytest and real Chromium, `tests/test_import_formats.py` 72 layouts of requirement files, `tests/test_import_preview.py` the import preview and the check of AI-read text. Result: **376 passed, 1 skipped.** `.github/workflows/ci.yml` runs lint and this suite on Python 3.11, 3.12 and 3.13.
 
 **Not verified — you must run these:**
 1. Real LLM calls (`tests/test_flow_crewai.py` live test; run `stlc doctor --live` with a real key). Prompt quality and provider-specific structured-output quirks can only be judged with a real model.
@@ -217,8 +245,9 @@ src/stlc/database/store.py   SQLite store
 src/stlc/agents/             agents.yaml, tasks (+guardrails), tools, CrewAI gateway, gateway protocol
 src/stlc/flows/              engine.py (pure rules), steps.py, stlc_flow.py (CrewAI Flow), orchestrator.py
 src/stlc/services/           ingestion, validators, traceability, automation (static checks/workspace/package),
-                             execution (runner/classifier/loop), reporting (closure/exporters/matrix)
-src/stlc/ui/                 app.py (Streamlit pages), theme.py (styles + components)     src/stlc/cli/main.py   CLI
+                             execution (runner/classifier/loop/regression), reporting (closure/exporters/defects/matrix), compare.py (version differences)
+src/stlc/ui/                 app.py (Streamlit pages), theme.py (styles + components), studio*.py + studio/ (live studio on the dashboard)
+src/stlc/cli/main.py         CLI
 .streamlit/config.toml       dashboard theme
 tests/                       offline suite (fake gateway + fake pytest process); test_regressions.py, test_sessions.py
 templates/ samples/          requirements template, small sample, samples/vikunja (full example + OpenAPI spec)

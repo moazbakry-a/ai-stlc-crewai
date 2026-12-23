@@ -38,6 +38,13 @@ TASKS: dict[str, TaskSpec] = {t.name: t for t in [
         "If there are blockers, set status BLOCKED and write exactly ONE consolidated clarification_request; otherwise status READY with an empty clarification_request.",
         "If a clarification response is supplied, reassess against it (review_number 2). You report findings; the application enforces the one-cycle limit."),
         "RequirementsReadinessReport with status, rationale, blockers (with why_blocks_testing), non-blocking findings, assumptions, source requirement IDs, optional clarification request."),
+    TaskSpec("extract_requirements", AgentName.QA_LEAD, m.RequirementsExtraction, _d(
+        "payload.text is a requirements document in a free layout (prose, e-mail, meeting notes, any language). Sort it into requirements. You are a careful clerk, not an author.",
+        "One requirement per feature or user goal, with a short title. acceptance_criteria: every statement about what must happen, what is refused, and every limit, one checkable statement each.",
+        "COPY THE WORDING of the document, in its language: do not rephrase, translate, complete or improve it, and never add or drop a 'not' or a number. The application compares each criterion with the document and removes what is not there.",
+        "A sentence with several checks may be split into several criteria. description: the user story or the explanation. notes: assumptions, dependencies, open questions.",
+        "priority: HIGH or LOW only when the document says so, otherwise MEDIUM. If the document gives no checkable statement for a requirement, leave acceptance_criteria empty. Leave out greetings, contents pages and history."),
+        "RequirementsExtraction: the requirements of the document, each with title, description, priority, notes and acceptance criteria copied from it."),
     TaskSpec("create_test_plan", AgentName.QA_LEAD, m.TestPlan, _d(
         "Build a practical test plan strictly from the READY baseline and the confirmed project configuration. Cover: objective; scope in/out; test types chosen from WEB_UI, API, INTEGRATION, EXPLORATORY_CHARTER;",
         "approach for web/API testing; requirement and AC coverage approach; environment summary (no secrets); test data needs; assumptions; risks with mitigations; entry and exit criteria;",
@@ -65,6 +72,8 @@ TASKS: dict[str, TaskSpec] = {t.name: t for t in [
         "(page.goto('/login')); API: httpx via the `api_client` fixture. Read secrets only via the `env` fixture, e.g. env('STLC_TEST_PASSWORD'). Decorate EVERY test function with @pytest.mark.testcase(...) whose arguments are the test case `id` values EXACTLY as listed in payload.valid_test_case_ids (for example 'TC-003') - NEVER the title or any other text.",
         "Preserve the approved steps and assertions exactly; use web-first assertions (expect(...)); prefer get_by_role / get_by_label / get_by_placeholder / get_by_test_id; no sleeps; no skips; no hard-coded URLs or credentials;",
         "allowed imports: pytest, playwright.sync_api, httpx, re, json, os (environ only), typing, pathlib, datetime, uuid. conftest.py and pytest.ini are provided by the application - do not create them.",
+        "THE CODE IS CHECKED BEFORE A HUMAN SEES IT; these are refused: sync_playwright (use the fixtures), monkeypatch, reading or writing files outside the `tmp_path` fixture, setting environment variables, other hosts. "
+        "Every test needs at least one assertion that ALWAYS runs and CAN fail: not inside try/except or `if`, not after a `return`, not comparing two fixed values, not only checking that the page body is visible.",
         "AUTHENTICATION: a UI test that needs a logged-in user takes the `logged_in_page` fixture INSTEAD of `page` (it is the same Playwright page, already logged in with the test account by app-owned code) and must NOT contain login steps; "
         "only a test whose subject IS the login form itself (e.g. 'login with a wrong password') uses `page` and fills the form - for the password box use page.locator('input[type=password]'), never get_by_label('Password'), which also matches 'show password' toggles. "
         "For API tests use the api_client fixture (it sends STLC_API_TOKEN when set). API RESPONSE SHAPES: read them from the 'returns:' part of payload.grounding - list endpoints often return a pagination "
@@ -105,15 +114,27 @@ TASKS: dict[str, TaskSpec] = {t.name: t for t in [
 TOOL_ONLY_TASKS = {"execute_approved_automation": "Fixed, allow-listed pytest invocation owned by services/execution/runner.py (no LLM-composed commands)."}
 
 
-def make_guardrail(check: Callable[[BaseModel], list[str]], calls: dict | None = None):
+def make_guardrail(check: Callable[[BaseModel], list[str]], calls: dict | None = None,
+                   on_reject: Callable[[list[str]], None] | None = None):
     """CrewAI function guardrail: receives the TaskOutput, returns (True, output) or (False, feedback for ONE bounded retry).
-    `calls["n"]` (optional) counts every invocation, including schema failures, so a check can tell the first attempt from the last."""
+    `calls["n"]` (optional) counts every invocation, including schema failures, so a check can tell the first attempt from the last.
+    `on_reject` (optional) is told about every rejected draft (used for the dashboard's live activity)."""
+    def rejected(problems: list[str]) -> None:
+        if on_reject is not None:
+            try:
+                on_reject(problems)
+            except Exception:       # noqa: BLE001 - reporting must never change the guardrail's verdict
+                pass
+
     def guardrail(output):
         if calls is not None:
             calls["n"] = calls.get("n", 0) + 1
         model = getattr(output, "pydantic", None)
         if model is None:
+            rejected(["The output did not match the required structured schema."])
             return False, "The output did not match the required structured schema. Return only the requested object."
         problems = check(model)
+        if problems:
+            rejected(problems)
         return (False, "Fix these deterministic validation problems and return the corrected object:\n- " + "\n- ".join(problems[:12])) if problems else (True, output)
     return guardrail

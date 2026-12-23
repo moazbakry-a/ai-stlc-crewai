@@ -7,7 +7,7 @@ from .enums import (
     AutomationCandidate, CriterionStatus, Decision, ExecutionHealth,
     Framework, Gate, LinkType, Priority,
     ReadinessCategory, ReadinessStatus, Recommendation, RepairStatus,
-    RunPurpose, Severity, TestCategory, TestOutcome,
+    RegressionChange, RunPurpose, Severity, TestCategory, TestOutcome,
     TestType, ValidationLevel, WorkflowStatus,
 )
 
@@ -469,6 +469,50 @@ class ExecutionOutcome(BaseModel):
     environment_issues: list[str] = Field(default_factory=list)
     selected_test_ids: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
+
+
+class ExtractedRequirement(BaseModel):
+    title: str
+    description: str = ""
+    priority: Priority = Priority.MEDIUM
+    notes: str = ""
+    acceptance_criteria: list[str] = Field(default_factory=list)
+
+
+class RequirementsExtraction(BaseModel):
+    """A free-form document sorted into requirements by the QA Lead. Checked against the document before anyone sees it."""
+    requirements: list[ExtractedRequirement] = Field(default_factory=list)
+
+
+class RegressionDelta(BaseModel):
+    test_case_id: str
+    before: str = ""                   # last known result, "" when there was none
+    before_source: str = ""            # the outcome or regression run it comes from
+    after: str
+    change: RegressionChange
+
+
+class RegressionReport(BaseModel):
+    """One re-run of an approved suite (artifact REGRESSION_REPORT). Never changes the approved outcome it refers to."""
+    regression_id: str = ""
+    version: int = 0
+    outcome_id: str = ""
+    outcome_version: int = 0
+    automation_id: str = ""
+    automation_version: int = 0
+    design_id: str = ""
+    design_version: int = 0
+    selection: str = "all"
+    requested_by: str = ""
+    environment_label: str = ""
+    target: str = ""
+    started_at: str = ""
+    finished_at: str = ""
+    selected_test_ids: list[str] = Field(default_factory=list)
+    run_ids: list[str] = Field(default_factory=list)
+    results: list[TestExecutionResult] = Field(default_factory=list)
+    totals: RunTotals = Field(default_factory=RunTotals)
+    changes: list[RegressionDelta] = Field(default_factory=list)
 
 
 # ----------------------------------------------------------------------------- closure report
