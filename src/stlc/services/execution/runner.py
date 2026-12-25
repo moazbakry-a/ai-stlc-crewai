@@ -1,6 +1,6 @@
 """Restricted pytest runner. Fixed, allow-listed command; no shell; timeout; minimal environment; redacted output.
 
-NOT a hardened sandbox: generated code is untrusted and runs as your user in a subprocess (see README 'Known limitations').
+NOT a hardened sandbox: generated code is untrusted and runs as your user in a subprocess (see docs/architecture.md, 'Safety model and known limitations').
 """
 from __future__ import annotations
 
